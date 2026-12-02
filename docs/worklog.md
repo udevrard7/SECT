@@ -9044,3 +9044,38 @@ jsdom internes, surcharge impossible sans casser les majors).
   au bucket (PUT présigné), le sniff devrait se faire au téléchargement
   ou via event R2.
 - bcrypt cost 10 → 12 à la prochaine fenêtre (re-hash au login).
+
+### 7. Vérifications production E2E (2 décembre, post-déploiement)
+
+**Backend OCI (api.sect.ftci.fr — workflow deploy-oci OK) :**
+- /health OK (v0.2.0) ;
+- confirm-payment -> **404 en production** (bypass paiement fermé) ;
+- webhook GeniusPay -> **503 fail-closed** (secret absent) ;
+- password-reset : **429 après 5 requêtes/IP** (limiteur actif ;
+  2 instances derrière le reverse-proxy -> buckets par instance) ;
+- XFF forgé rotatif -> **pas de bypass du rate-limit** (Render ajoute
+  l'IP réelle en fin de chaîne -> notre lecture rightmost la prend ;
+  le reverse-proxy OCI remplace le XFF du client).
+
+**Backend Render (sect-zead.onrender.com — deploys 667ee17c + env-change) :**
+- confirm-payment 404 ; webhook 503 ; limiteur 429 ;
+- CORS durci appliqué : sect.ftci.fr autorisé (ACOA mis), origins
+  inconnues et previews sect-app-git-*.vercel.app **rejetées** (aucun
+  ACAO) — var CORS_ORIGINS mise à jour via API Render + redéploiement.
+
+**ATTENTION — Frontend Vercel : NON déployé automatiquement.** 30+ min
+après le push, sect.ftci.fr sert encore l'ancien build (sw.js sans
+PURGE_USER_DATA, pas de header CSP). Le token Vercel fourni est
+REVOQUE (403 invalidToken) — impossible de diagnostiquer via API.
+ACTION EXPLOITANT : ouvrir le dashboard Vercel (projet sect-app) ->
+Deployments : vérifier le statut du build du commit 667ee17c (échec ?
+intégration Git en pause ?), relancer le déploiement. Les correctifs
+frontend (CSP, purge SW/IndexedDB au logout, allowlist paymentUrl,
+remotePatterns épinglés, Next 16.4.6) sont dans le repo et validés
+localement (build + tests + tsc + lint) — ils attendent seulement le
+déploiement Vercel.
+
+**ATTENTION — OCI Marseille : CORS_ORIGINS local à mettre à jour sur
+la VM** (retirer https://sect-app-git-*.vercel.app du env_file
+docker-compose, puis docker compose up -d) — inaccessible depuis cet
+environnement.
