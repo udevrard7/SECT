@@ -62,6 +62,14 @@ function PaiementRenouvellementContent() {
       try { localStorage.setItem('sect_pending_abo', aboId) } catch {}
 
       // Rediriger vers la page de paiement Wave
+      // SECT-AUDIT-2026-12 (M6) : allowlist anti-phishing (payment-url-guard).
+      const { isAllowedPaymentUrl } = await import('@/lib/payment-url-guard')
+      if (!isAllowedPaymentUrl(data.paymentUrl)) {
+        console.error('[paiement/renouvellement] paymentUrl non autorisée — redirection bloquée')
+        setError("L'URL de paiement reçue est invalide. Contactez le support.")
+        setLoading(false)
+        return
+      }
       window.location.href = data.paymentUrl
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur lors du renouvellement'

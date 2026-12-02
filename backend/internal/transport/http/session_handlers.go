@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -236,10 +238,40 @@ func (s *Server) submitSession(w http.ResponseWriter, r *http.Request) {
 	// garantir que les réponses sont persistées sur Neon même si le serveur
 	// renvoie 202. Ainsi, en cas de retry, le flush est idempotent (la session
 	// a déjà été retirée du cache → rien à flusher) et les données sont safe.
+	//
+	// SECT-AUDIT-2026-12 (C2 — CRITIQUE fiabilité) : AVANT, l'erreur de flush
+	// était IGNORÉE (`_ =`) et le cache vidé QUOI QU'IL ARRIVE — un cold start
+	// Neon (MinConns=0) au moment du submit = réponses en RAM supprimées puis
+	// copie notée sur des données INCOMPLÈTES, sans aucune erreur visible.
+	// APRÈS : contexte dédié (20s — le flush ne doit pas dépasser le budget
+	// requête Render 30s), re-marquage dirty des sessions en échec (le worker
+	// 30s les re-flushera), et si LA session soumise échoue → 503 + retry
+	// client (le submit est idempotent) au lieu d'une perte silencieuse.
 	if s.sessionCache != nil {
 		dirtySessions := s.sessionCache.FlushAndGetDirty(id)
-		for _, ds := range dirtySessions {
-			_ = s.FlushSessionToNeon(r.Context(), ds)
+		if len(dirtySessions) > 0 {
+			flushCtx, flushCancel := context.WithTimeout(r.Context(), 20*time.Second)
+			flushSessionEchoue := false
+			for _, ds := range dirtySessions {
+				if err := s.FlushSessionToNeon(flushCtx, ds); err != nil {
+					slog.Error("submitSession: flush vers Neon échoué (session re-marquée dirty)",
+						"sessionId", ds.SessionID, "error", err.Error())
+					// Re-marquer dirty : le worker de fond retentera.
+					s.sessionCache.MarkDirty(ds.SessionID)
+					if ds.SessionID == id {
+						flushSessionEchoue = true
+					}
+				}
+			}
+			flushCancel()
+			if flushSessionEchoue {
+				// NE PAS retirer du cache, NE PAS soumettre : la copie serait
+				// notée sur des données incomplètes. 503 → le client (auto-save
+				// 30s + bouton soumettre) retentera ; le flush est idempotent.
+				writeJSONError(w, http.StatusServiceUnavailable,
+					"sauvegarde de vos réponses en cours — patientez quelques secondes puis soumettez à nouveau")
+				return
+			}
 		}
 		// Nettoyer le cache pour cette session (les autres restent pour le worker)
 		s.sessionCache.RemoveSession(id)
@@ -413,12 +445,17 @@ func (s *Server) FlushSessionToNeon(ctx context.Context, sess *cache.CachedSessi
 // toutes les sessions en 1-10 transactions selon le nombre de sessions.
 //
 // Pour 5000 étudiants : 10 tx toutes les 30s au lieu de 5000 tx (-99.8%).
-func (s *Server) BatchFlushToNeon(ctx context.Context, dirtySessions []*cache.CachedSession) (int, []error) {
+//
+// SECT-AUDIT-2026-12 (C3) : retourne désormais AUSSI la liste des sessionIDs
+// qui n'ont PAS été persistés (batch KO + fallback individuel en échec) —
+// l'appelant (worker main.go) les re-marque dirty pour re-tentative au cycle
+// suivant. Idempotent : re-flusher une session déjà persistée est sans effet.
+func (s *Server) BatchFlushToNeon(ctx context.Context, dirtySessions []*cache.CachedSession) (int, []string, []error) {
 	if len(dirtySessions) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 
-	// Convertir les CachedSession en BatchFlushItem
+	// Convertir les CachedSession en BatchFlushItem.
 	items := make([]domain.BatchFlushItem, 0, len(dirtySessions))
 	for _, sess := range dirtySessions {
 		if sess == nil {
@@ -442,7 +479,7 @@ func (s *Server) BatchFlushToNeon(ctx context.Context, dirtySessions []*cache.Ca
 	}
 
 	if len(items) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 
 	// Batch flush : 1 tx pour toutes les sessions
@@ -451,6 +488,7 @@ func (s *Server) BatchFlushToNeon(ctx context.Context, dirtySessions []*cache.Ca
 		// Si le batch échoue, fallback : flush individuel par session
 		// pour ne pas perdre toutes les données
 		var errs []error
+		var failedIDs []string
 		successCount := 0
 		for _, item := range items {
 			claims := db.SessionClaims{
@@ -459,12 +497,21 @@ func (s *Server) BatchFlushToNeon(ctx context.Context, dirtySessions []*cache.Ca
 			}
 			if ferr := s.sessionUC.BulkSaveReponses(ctx, claims, item.SessionID, item.Reponses); ferr != nil {
 				errs = append(errs, fmt.Errorf("session %s: %w", item.SessionID, ferr))
+				failedIDs = append(failedIDs, item.SessionID)
 			} else {
 				successCount++
 			}
 		}
-		return successCount, errs
+		return successCount, failedIDs, errs
 	}
 
-	return len(items), nil
+	return len(items), nil, nil
+}
+
+// MarkSessionDirty re-marque une session du cache RAM comme dirty
+// (wrapper public pour le worker de flush de cmd/api/main.go — SECT-AUDIT-2026-12, C3).
+func (s *Server) MarkSessionDirty(sessionID string) {
+	if s.sessionCache != nil {
+		s.sessionCache.MarkDirty(sessionID)
+	}
 }

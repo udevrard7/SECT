@@ -611,11 +611,11 @@ func (s *Server) updateDevoir(w http.ResponseWriter, r *http.Request) {
 			)
 			_ = appdb.WithTx(r.Context(), s.dbPool, claims, func(tx pgx.Tx) error {
 				if errR := tx.QueryRow(r.Context(), `
-					SELECT "statut"::text, "titre", "uniteEnseignementId", "typeSeance"::text,
-					       "dateLimite", "datePublication", "noteMax"
-					FROM "Devoir"
-					WHERE "id" = $1 AND "deletedAt" IS NULL AND "enseignantId" = $2
-				`, devoirID, claims.UserID).Scan(&preStatut, &titre, &ueID, &typeSeance,
+                                        SELECT "statut"::text, "titre", "uniteEnseignementId", "typeSeance"::text,
+                                               "dateLimite", "datePublication", "noteMax"
+                                        FROM "Devoir"
+                                        WHERE "id" = $1 AND "deletedAt" IS NULL AND "enseignantId" = $2
+                                `, devoirID, claims.UserID).Scan(&preStatut, &titre, &ueID, &typeSeance,
 					&dateLimite, &datePublication, &noteMax); errR != nil {
 					return nil // introuvable → 404 par l'UPDATE ; autre erreur → pas d'annonce
 				}
@@ -948,6 +948,29 @@ func (s *Server) createSoumission(w http.ResponseWriter, r *http.Request) {
 	if input.Statut == "SOUMIS" && (input.ContenuTexte == nil || *input.ContenuTexte == "") {
 		writeJSONError(w, http.StatusBadRequest, "contenuTexte requis pour soumettre")
 		return
+	}
+	// SECT-AUDIT-2026-12 (M3) : les clés R2 de fichiersSoumis (JSON client,
+	// stocké brut) doivent pointer VERS LE PROPRE espace de l'étudiant
+	// (soumissions/{userID}/…) — sinon une clé arbitraire (ouvrages/…,
+	// documents d'un autre user) pouvait être référencée puis servie plus
+	// tard via les credentials serveur. Le presign ne génère QUE ce préfixe ;
+	// toute autre valeur est rejetée ici (defense-in-depth).
+	if input.FichiersSoumis != nil && *input.FichiersSoumis != "" {
+		var fichiers []struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal([]byte(*input.FichiersSoumis), &fichiers); err == nil {
+			prefixe := "soumissions/" + claims.UserID + "/"
+			for _, f := range fichiers {
+				if !strings.HasPrefix(f.Key, prefixe) {
+					writeJSONError(w, http.StatusBadRequest,
+						"fichier soumis invalide : clé hors de votre espace de stockage")
+					return
+				}
+			}
+		}
+		// JSON illisible → laissé passer : le format est validé à la lecture
+		// et une clé invalide ne matchera aucun objet servi.
 	}
 
 	id := uuid.NewString()

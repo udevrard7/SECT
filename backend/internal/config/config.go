@@ -225,12 +225,40 @@ func Load() (*Config, error) {
 	if cfg.DatabaseURL == "" {
 		return nil, fmt.Errorf("NEON_DATABASE_URL is required")
 	}
+	// SECT-AUDIT-2026-12 (M1) : durcissement JWT_SECRET.
+	// Avant : le secret par défaut « dev-secret-change-me » était accepté
+	// dans TOUT environnement ≠ « production » exactement (staging, prod,
+	// environnement oublié → défaut « development ») → forge de JWT ADMIN
+	// arbitraires = compromission totale (contournement RLS via claims).
+	// Après : fail-closed —
+	//   - « development » explicite uniquement : fallback dev toléré
+	//     (mais longueur minimale quand même pour les habitudes locales) ;
+	//   - tout autre environnement : secret requis, ≥ 32 caractères, et
+	//     jamais une valeur connue-faible.
 	if cfg.JWTSecret == "" {
-		// In dev, allow fallback to a default; in prod, fail
-		if cfg.Environment == "production" {
-			return nil, fmt.Errorf("JWT_SECRET is required in production")
+		if cfg.Environment == "development" {
+			cfg.JWTSecret = "dev-secret-change-me"
+		} else {
+			return nil, fmt.Errorf("JWT_SECRET is required when ENVIRONMENT=%q", cfg.Environment)
 		}
-		cfg.JWTSecret = "dev-secret-change-me"
+	}
+	if cfg.Environment != "development" {
+		if len(cfg.JWTSecret) < 32 {
+			return nil, fmt.Errorf("JWT_SECRET trop court (%d chars) : minimum 32 caractères requis (environnement %q)", len(cfg.JWTSecret), cfg.Environment)
+		}
+		if cfg.JWTSecret == "dev-secret-change-me" {
+			return nil, fmt.Errorf("JWT_SECRET ne doit jamais être la valeur de développement en environnement %q", cfg.Environment)
+		}
+	}
+
+	// SECT-AUDIT-2026-12 (M2) : refuser un CORS wildcard en production.
+	// La lib go-chi/cors émet simultanément Allow-Origin:* et
+	// Allow-Credentials:true — configuration interdite par la spec CORS
+	// et par les navigateurs, signe d'une erreur de configuration.
+	for _, o := range cfg.CORSAllowedOrigins {
+		if strings.TrimSpace(o) == "*" && cfg.Environment == "production" {
+			return nil, fmt.Errorf("CORS_ORIGINS contient \"*\" : interdit en production (AllowCredentials=true)")
+		}
 	}
 
 	return cfg, nil

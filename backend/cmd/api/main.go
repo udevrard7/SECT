@@ -556,6 +556,9 @@ func main() {
 	}
 	// SECT-OCI-HYBRID-1 : expose à /overview si les workers tournent ici.
 	server.WithWorkersEnabled(cfg.WorkersEnabled)
+	// SECT-AUDIT-2026-12 : environnement de déploiement — gate les routes de
+	// dev (confirm-payment V1) et durcit le webhook GeniusPay (rejet sandbox).
+	server.WithEnvironment(cfg.Environment)
 	server.WithVapidPublicKey(cfg.VAPIDPublicKey)
 	logger.Info("Notification dispatcher configured",
 		"pushEnabled", cfg.VAPIDPublicKey != "",
@@ -613,15 +616,25 @@ func main() {
 				continue
 			}
 			logger.Info("flushing dirty sessions to Neon (batch)", "count", len(dirtySessions))
-			ctx := context.Background()
-			flushed, errs := server.BatchFlushToNeon(ctx, dirtySessions)
-			if len(errs) > 0 {
-				for _, err := range errs {
-					logger.Warn("batch flush partial failure", "error", err)
-				}
+			// SECT-AUDIT-2026-12 (C3) : AVANT, context.Background() SANS
+			// timeout — une tx pendante (TCP black-hole, pgx sans read
+			// deadline) bloquait la boucle de flush À VIE. Budget 30s par
+			// cycle : au pire le cycle suivant retente.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			flushed, failedIDs, errs := server.BatchFlushToNeon(ctx, dirtySessions)
+			cancel()
+			for _, err := range errs {
+				logger.Warn("batch flush partial failure", "error", err)
+			}
+			// SECT-AUDIT-2026-12 (C3) : re-marquer DIRTY les sessions non
+			// flushées — GetDirtySessions les a marquées clean AVANT
+			// l'écriture ; sans re-marquage, une panne DB > 30s ou un
+			// restart les perdait définitivement.
+			for _, sid := range failedIDs {
+				server.MarkSessionDirty(sid)
 			}
 			if flushed > 0 {
-				logger.Info("batch flush completed", "flushed", flushed, "total", len(dirtySessions))
+				logger.Info("batch flush completed", "flushed", flushed, "total", len(dirtySessions), "failed", len(failedIDs))
 			}
 		}
 	}()
@@ -655,23 +668,54 @@ func main() {
 	}
 
 	// 5. Démarrer (graceful shutdown)
+	// SECT-AUDIT-2026-12 (H1) : AVANT, un os.Exit(1) dans la goroutine —
+	// sortie INSTANTANÉE qui ignore tous les defer (pool.Close(),
+	// monRecorder.Shutdown()) et le graceful shutdown ci-dessous. APRÈS :
+	// l'erreur serveur est propagée via un channel ; le flux normal fait
+	// shutdown propre + flush final des sessions en cache avant exit.
+	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info("HTTP server listening", "port", cfg.Port)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Error("server error", "error", err)
-			os.Exit(1)
+			serverErr <- err
+			return
 		}
+		serverErr <- nil
 	}()
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-	logger.Info("shutting down server...")
+
+	select {
+	case err := <-serverErr:
+		// Erreur au démarrage (port pris, etc.) : exit rapide MAIS propre
+		// (les defer de main s'exécutent — pool, recorder).
+		logger.Error("server error (exit)", "error", err)
+		return
+	case <-quit:
+		logger.Info("shutting down server...")
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("server forced shutdown", "error", err)
 	}
+
+	// SECT-AUDIT-2026-12 (H1) : flush final des sessions d'examen encore en
+	// cache RAM avant de rendre la main (le process peut être tué juste
+	// après) — évite de perdre jusqu'à 30s de réponses d'étudiants lors
+	// d'un redéploiement pendant un examen.
+	if dirty := server.GetDirtySessions(); len(dirty) > 0 {
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		flushed, failedIDs, errs := server.BatchFlushToNeon(flushCtx, dirty)
+		flushCancel()
+		for _, err := range errs {
+			logger.Warn("final flush: partial failure", "error", err)
+		}
+		_ = failedIDs
+		logger.Info("final flush done", "flushed", flushed, "total", len(dirty))
+	}
+
 	logger.Info("server exited")
 }

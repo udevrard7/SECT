@@ -162,7 +162,7 @@ export async function GET(
         )
       }
       return NextResponse.json(
-        { error: 'backend unreachable', detail: `Erreur réseau backend: ${errMsg}` },
+        { error: 'backend unreachable' },
         { status: 502 }
       )
     }
@@ -354,13 +354,12 @@ export async function GET(
       },
     })
   } catch (err) {
+    // SECT-AUDIT-2026-12 (M2) : le détail (message + stack) reste dans les
+    // logs serveur — la réponse client est générique (une stack trace expose
+    // chemins internes, URLs et structure du backend).
     console.error(`${logPrefix} ERREUR GÉNÉRATION PDF:`, err)
-    // Return detailed error info for debugging (Vercel logs will show this)
-    const errorDetail = err instanceof Error
-      ? `${err.message}\nStack: ${err.stack?.substring(0, 500) || 'N/A'}`
-      : String(err)
     return NextResponse.json(
-      { error: 'erreur génération PDF', detail: errorDetail },
+      { error: 'erreur génération PDF' },
       { status: 500 }
     )
   }

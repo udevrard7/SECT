@@ -30,49 +30,80 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 
 // GetClientIP extrait l'IP RÉELLE du client depuis les headers de proxy.
 //
-// Ordre de priorité (sécurisé contre l'usurpation):
-//  1. CF-Connecting-IP (Cloudflare — non usurpable, écrasé par CF)
-//  2. X-Forwarded-For (Vercel injecte toujours ce header)
-//  3. X-Real-IP (standard pour certains proxies)
-//  4. RemoteAddr (fallback — IP de la connexion directe)
+// SECT-AUDIT-2026-12 (H4) — AVANT : CF-Connecting-IP puis X-Forwarded-For[0]
+// étaient honorés INCONDITIONNELLEMENT. Or l'origine Render (*.onrender.com)
+// reste joignable directement : un attaquant forgeait « CF-Connecting-IP » ou
+// un XFF dont il contrôle la PREMIÈRE entrée (les proxies qui ajoutent à la
+// fin : « usurpée, vraie_ip ») → contournement de tous les rate-limits par IP
+// et pollution des AuditLog.
 //
-// Note sécurité: CF-Connecting-IP est vérifié EN PREMIER car Cloudflare
-// garantit qu'il contient l'IP réelle du client, même si l'utilisateur
-// a truqué X-Forwarded-For dans son navigateur.
+// APRÈS (topologie réelle : Caddy OCI devant le Go en 127.0.0.1, router
+// Render en IP privée, Caddy ≥ 2.7 RÉÉCRIT le XFF du client non trusté) :
+//  1. Les headers forwardés ne sont honorés QUE si le pair direct
+//     (RemoteAddr) est une IP privée/loopback (Caddy local, routeur interne
+//     Render, conteneur Docker) ;
+//  2. X-Forwarded-For est lu de DROITE à GAUCHE en sautant les IP privées :
+//     la dernière IP PUBLIQUE est celle ajoutée par le proxy de confiance
+//     le plus proche — inutilisable comme vecteur d'usurpation (une entrée
+//     forgée par le client se retrouve à GAUCHE, jamais à droite) ;
+//  3. CF-Connecting-IP/X-Real-IP en derniers recours (jamais en premier :
+//     un client direct peut les forger) ;
+//  4. RemoteAddr sinon (pair public direct = Vercel egress appelant l'API
+//     côté serveur, ou client sans proxy).
 func GetClientIP(r *http.Request) string {
-	// 1. CF-Connecting-IP (Cloudflare — le plus fiable si présent car non usurpable)
-	if cfIP := r.Header.Get("CF-Connecting-IP"); cfIP != "" {
-		return strings.TrimSpace(cfIP)
-	}
+	// Pair direct : IP de la connexion TCP qui nous arrive.
+	peer := remoteHost(r)
 
-	// 2. X-Forwarded-For (Vercel injecte toujours ce header)
-	//    Format: "client_ip, vercel_proxy1, vercel_proxy2"
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		ips := strings.Split(xff, ",")
-		if len(ips) > 0 {
-			clientIP := strings.TrimSpace(ips[0])
-			if clientIP != "" {
-				return clientIP
+	if isPrivateOrLoopback(peer) {
+		// 1. X-Forwarded-For — lecture droite→gauche, première IP publique.
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(parts[i])
+				if ip == "" || isPrivateOrLoopback(ip) {
+					continue
+				}
+				if net.ParseIP(ip) != nil {
+					return ip
+				}
 			}
+		}
+		// 2. X-Real-IP (posé par certains proxies internes)
+		if xrip := strings.TrimSpace(r.Header.Get("X-Real-IP")); xrip != "" && net.ParseIP(xrip) != nil {
+			return xrip
+		}
+		// 3. CF-Connecting-IP (uniquement si derrière Cloudflare ET pair
+		// privé — sinon un client direct peut le forger).
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" && net.ParseIP(cf) != nil {
+			return cf
 		}
 	}
 
-	// 3. X-Real-IP (Standard pour certains autres proxies)
-	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
-		return strings.TrimSpace(xrip)
-	}
+	// 4. Pair direct (privé si aucun header exploitable, public sinon).
+	return peer
+}
 
-	// 4. RemoteAddr (Fallback — IP de la connexion réseau directe)
-	// RemoteAddr contient l'IP au format "IP:port" (ex: "192.0.2.1:54321")
-	// On utilise net.SplitHostPort pour retirer proprement le port.
+// remoteHost retourne l'IP du pair TCP sans le port.
+func remoteHost(r *http.Request) string {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		// Si le format n'a pas de port (rare mais possible selon l'environnement),
-		// on nettoie et on retourne la valeur brute.
 		return strings.TrimSpace(r.RemoteAddr)
 	}
-
 	return ip
+}
+
+// isPrivateOrLoopback : IP privée (RFC1918), loopback, link-local v6 ou
+// unspecified. Ces plages = proxies de confiance de la topologie SECT
+// (Caddy 127.0.0.1, réseau Docker interne 172.x, routeur Render 10.x).
+func isPrivateOrLoopback(ipStr string) bool {
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		return true
+	}
+	return false
 }
 
 // Logging middleware : log chaque requête HTTP avec method, path, status, durée, IP réelle.

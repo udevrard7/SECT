@@ -37,6 +37,11 @@ function PaiementRetryContent() {
     try {
       setPendingAbonnement(aboId)
       const resp = await initiatePayment(aboId, phone)
+      const { isAllowedPaymentUrl } = await import('@/lib/payment-url-guard')
+      if (!isAllowedPaymentUrl(resp.paymentUrl)) {
+        console.error('[paiement/retry] paymentUrl non autorisée — redirection bloquée')
+        return
+      }
       window.location.href = resp.paymentUrl
     } catch (err) {
       const msg = err && typeof err === 'object' && 'message' in err

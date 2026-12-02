@@ -178,7 +178,7 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     console.error('[enseignant/fiche-notes-pdf] Error:', err)
     return NextResponse.json(
-      { error: 'erreur génération PDF', detail: err instanceof Error ? err.message : 'unknown' },
+      { error: 'erreur génération PDF' },
       { status: 500 },
     )
   }

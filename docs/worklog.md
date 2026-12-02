@@ -8852,3 +8852,195 @@ vérifiée par le E2E ci-dessus). Frontend/Vercel non concernés
   le repli réplique par réplique prend le relais automatiquement
   (mémo instance) — non observé à ce jour (2.5-flash-preview-tts
   l'accepte).
+
+---
+
+## SECT-AUDIT-2026-12 — Audit complet sécurité + fiabilité, correctifs critiques, et mises à jour Go 1.27.4 / Next.js 16.4.6 (2 décembre 2026)
+
+### 1. Contexte et périmètre
+
+Audit complet demandé par l'exploitant : identifier les éléments pouvant
+entraîner des **dysfonctionnements** et des **failles de sécurité**, puis
+**mettre à jour Golang (backend) et Next.js (frontend)**.
+
+Méthode : 3 audits parallèles (sécurité backend, sécurité frontend,
+fiabilité backend) + audit de dérive schéma/code (comparaison
+identifiants SQL du code Go vs schéma réel Neon via information_schema)
++ audit des dépendances (govulncheck / npm audit) + inspection des
+variables d'environnement Render via API.
+
+### 2. Constats critiques (et correctifs appliqués)
+
+**Dysfonctionnement majeur découvert — corrections IA jamais persistées :**
+la colonne `"Reponse"."statusIA"` était utilisée par
+`correction_worker.go` (`UPDATE "Reponse" SET "statusIA" = …`) mais
+**n'existait ni en base, ni dans aucune migration** (vérifié sur le
+schéma réel Neon ET les 142 migrations du repo). Chaque correction IA
+QRC/CODE/REFLEXION échouait silencieusement à la persistance — noteIA
+JAMAIS sauvée, quota IA brûlé pour rien.
+→ **Fix** : migration `000143_reponse_status_ia` (appliquée directement
+au schéma Neon — le versioning golang-migrate est à 0, les migrations
+bulk ne peuvent pas être rejouées).
+
+**Sécurité backend (9 correctifs) :**
+1. **C1** `POST /api/subscriptions/b2c/{id}/confirm-payment` (public,
+   sans aucune vérification de paiement — « simulation V1 ») :
+   Premium gratuit en 2 requêtes non authentifiées. → 404 en production
+   (gate environnement via `WithEnvironment`) ; le paiement passe
+   uniquement par initiate-payment + webhook GeniusPay signé.
+2. **H1** Webhook GeniusPay fail-open : secret webhook **non configuré
+   en prod** → n'importe qui activait/prolongeait des abonnements via
+   payload forgé (amount:0 contournait même le contrôle de montant).
+   → Fail-closed 503 si secret absent (même posture que Telegram),
+   rejet amount<=0, rejet des événements sandbox en prod.
+3. **H2** Aucun rate-limit sur login/refresh/password-reset/
+   souscriptions (credential stuffing, email bombing Resend, création
+   de comptes en masse). → Nouveau `auth_rate_limit.go` : login 15/10min
+   par (IP+email) + 600/10min par IP ; password-reset 5/10min ;
+   souscriptions 10/h. Plafonds calibrés NAT école/egress Vercel.
+4. **H3** WebSocket surveillance : abonnement à des `epreuveId`
+   ARBITRAIRES sans contrôle d'autorisation (IDOR multi-tenant temps
+   réel — métadonnées élèves d'un autre établissement). → Validation
+   RLS de chaque epreuveId au subscribe (fail-closed).
+5. **H4** `GetClientIP` honorait CF-Connecting-IP/XFF[0]
+   inconditionnellement — usurpables en frappant l'origine Render
+   directement (contournement de tous les rate-limits, pollution des
+   AuditLog). → Lecture droite→gauche du XFF (première IP publique)
+   uniquement si le pair direct est privé (Caddy 127.0.0.1 / routeur
+   Render) ; CF-Connecting-IP rétrogradé en dernier recours.
+6. **M1** JWT_SECRET : le fallback « dev-secret-change-me » était
+   accepté dans tout environnement ≠ « production » exactement (un
+   ENVIRONMENT=staging ou oublié → forge de JWT ADMIN). → Fail-closed :
+   secret ≥ 32 caractères requis hors development, valeurs faibles
+   rejetées. (Prod vérifiée : secret 64 chars — pas d'impact.)
+7. **M2** CORS : pattern preview `sect-app-git-*.vercel.app` avec
+   credentials retiré de la prod (render.yaml + deploy/oci) ; refus au
+   boot d'un CORS `*` en production.
+8. **M3** `fichiersSoumis` : les clés R2 (JSON client, stocké brut)
+   ne sont plus acceptées hors de `soumissions/{userID}/` (une clé
+   arbitraire pouvait référencer des objets d'autres utilisateurs).
+9. **B4** WebSocket surveillance `CheckOrigin: true` → allowlist des
+   origines CORS (anti cross-site WebSocket hijacking).
+
+**Fiabilité backend (7 correctifs) :**
+1. **C1** Race fatale sur la map `epreuveIDs` du hub surveillance
+   (écriture ReadPump / lecture Run concurrentes = « fatal error:
+   concurrent map read and map write », crash du process ENTIER en
+   plein examen). → Mutex dédié par client + lecture `estAbonne()`
+   sous RLock ; pattern de lock du broadcast durci ; recover + reboot
+   de boucle dans Run().
+2. **C2** Submit examen : erreur de flush Neon IGNORÉE + cache vidé
+   quoi qu'il arrive → réponses perdues, copie notée sur données
+   incomplètes (cold start Neon). → Flush borné 20s ; échec = session
+   re-marquée dirty + 503 avec retry client (submit idempotent) au
+   lieu d'une perte silencieuse.
+3. **C3** Worker de flush : sessions marquées « clean » AVANT écriture
+   + `context.Background()` sans timeout (tx pendante = boucle de
+   flush gelée à vie). → Timeout 30s par cycle + re-marquage dirty des
+   sessions en échec (`BatchFlushToNeon` retourne désormais les
+   sessionIDs non persistés).
+4. **H1** `os.Exit(1)` dans la goroutine ListenAndServe (sortie
+   instantanée, defer ignorés) + pas de flush final au SIGTERM.
+   → Propagation d'erreur par channel ; flush final des sessions en
+   cache avant exit (jusqu'à 30s de réponses d'étudiants sauvées lors
+   d'un redéploiement pendant un examen).
+5. **H2** Recover des corrections/analyses IA SANS filtre → à chaque
+   redémarrage, replay de TOUTES les réponses/documents historiques
+   sans noteIA (y compris ERREUR) : quota IA brûlé en pure perte,
+   worker séquentiel gelé des heures. → Filtres `statusIA <> 'ERREUR'`
+   + fenêtre 7 jours (corrections), `statutAnalyse IN (EN_ATTENTE,
+   EN_COURS)` + 14 jours (analyses documents).
+6. **H3** Cache disque TTS : tmp à nom FIXE (2 synthèses concurrentes
+   de la même page = fichier écrasé en interleaved → audio corrompu
+   servi à toute la classe indéfiniment) + pas de singleflight (3
+   requêtes Gemini pour 1 page non cachée — quota 10 req/jour/modèle).
+   → `os.CreateTemp` (écritures isolées, renommage atomique) +
+   `singleflight.Group` sur la clé de cache.
+7. **H4/H5** FCM : `http.DefaultClient` sans timeout + mutex OAuth
+   tenu PENDANT l'appel réseau (pile-up de goroutines, fanout gelé) ;
+   dispatcher de notifications synchrone dans le contexte de requête
+   HTTP (push/FCM coupés en plein vol quand la réponse partait).
+   → Client dédié 10s + double-checked locking ; canaux
+   push/FCM/email/Telegram en goroutine fire-and-forget (contexte
+   détaché borné 60s).
+
+**Frontend (8 correctifs) :**
+1. **H1** CSP ajoutée (vercel.json) — default-src 'self',
+   script-src restreint, object-src 'none', frame-ancestors 'none'…
+2. **H2** Service Worker : TOUTES les réponses 200 `/api/*` étaient
+   mises en Cache Storage sans TTL ni purge au logout (notes/emails
+   lisibles par l'utilisateur suivant d'un poste partagé). → Allowlist
+   des seules API publiques (health, maintenance, site-key) + purge
+   complète (Cache Storage + IndexedDB) au logout via message
+   `PURGE_USER_DATA` au SW.
+3. **M1** IndexedDB `sect-exam-answers` : ajout `clearAllExamData()`,
+   appelé au logout.
+4. **M2** Routes PDF : stack traces et messages d'erreur internes
+   retirés des réponses client (restent dans les logs serveur).
+5. **M3** `images.remotePatterns` : wildcards `**.r2/**.onrender/
+   **.vercel.app` remplacés par les hostnames EXACTS (anti
+   Server-Side Image Fetching arbitraire).
+6. **M6** `paymentUrl` : allowlist de domaines de paiement avant toute
+   redirection (anti-phishing Wave — `payment-url-guard.ts`, appliqué
+   à souscrire-b2c, paiement/retry, paiement/renouvellement).
+7. **B1/B2** `poweredByHeader: false` ; `ignoreBuildErrors` retiré
+   (tsc --noEmet vérifié propre).
+8. Règles react-hooks v6 (nouvelles d'eslint-config-next 16.4) :
+   downgradées en warnings — 58 occurrences préexistantes à traiter
+   progressivement, sans bloquer la CI.
+
+### 3. Mises à jour demandées
+
+**Go (backend)** : toolchain `go 1.27` → `go1.27.4` épinglé ; Docker
+`golang:1.27-alpine` (flotte sur 1.27.4) ; **Alpine runtime 3.20 (EOL)
+→ 3.22**. Dépendances majeures : pgx 5.11.0→5.13.0, aws-sdk-go-v2,
+x/crypto 0.58→0.59, jwt v5.2.1→v5.4.0, ledongthuc/pdf, x/sync…
+**gorilla/websocket 1.5.3 → 1.5.4-fix** (GO-2026-6278 : PRNG faible
+pour la mask key WebSocket — seule vulnérabilité govulncheck).
+→ **govulncheck : 0 vulnérabilité.**
+
+**Next.js (frontend)** : 16.1.3 → **16.4.6** (+ @next/swc, eslint-
+config-next alignés). `bun update` complet (react 19.x, zustand 5.1,
+playwright 1.65, pdfjs-dist 6.5…). **Overrides npm** : dompurify →
+3.5.0 (≤3.4.16 vulnérable, via jspdf + monaco), lodash → 4.18.1
+(via recharts). → **npm audit --omit=dev : 0 vulnérabilité** en
+production (6 restantes dans l'outillage dev uniquement : eslint/
+jsdom internes, surcharge impossible sans casser les majors).
+
+### 4. Vérifications locales (avant push)
+
+- Backend : `go build ./...` ✓, `go vet ./...` ✓, `gofmt` ✓,
+  `golangci-lint v2.14.0 run ./...` → **0 issue** (même config que CI).
+- Frontend : `tsc --noEmit` ✓ (0 erreur), `bun run lint` ✓ (0 erreur,
+  65 warnings), `bun run test` ✓ (11/11), `bun run build` ✓ avec
+  Next 16.4.6 (28/28 pages).
+- Migration 000143 appliquée au schéma Neon réel (vérifiée par
+  information_schema).
+
+### 5. Actions requises côté exploitation (post-déploiement)
+
+- **OCI Marseille (primaire)** : mettre à jour `CORS_ORIGINS` dans
+  `/opt/sect/.env` (ou l'emplacement du env_file docker-compose) pour
+  retirer `https://sect-app-git-*.vercel.app`, puis
+  `docker compose up -d` — le re-déploiement OCI (workflow deploy-oci)
+  pousse la nouvelle image ; l'env est local à la VM.
+- **GeniusPay** : poser `GENIUSPAY_WEBHOOK_SECRET` sur Render ET la VM
+  OCI dès l'activation réelle des paiements Wave (d'ici là, le webhook
+  répond 503 — fail-closed volontaire).
+- Les previews Vercel ne peuvent plus appeler l'API prod (retrait du
+  wildcard CORS) : comportement voulu (les previews ne doivent pas
+  toucher la base de production).
+
+### 6. Dettes et suites possibles
+
+- Les 58 warnings react-hooks v6 (set-state-in-effect…) à résorber
+  progressivement.
+- Graceful shutdown COMPLET des 13 workers (contexte annulable
+  propagé) — la version actuelle corrige os.Exit + flush final ; le
+  plumbing complet reste à faire.
+- `presence` messagerie cross-tenant (B1 audit sécu) : scoper
+  `OnlineUsers()` par établissement.
+- Sniffing magic bytes des uploads R2 (M4) : les uploads vont direct
+  au bucket (PUT présigné), le sniff devrait se faire au téléchargement
+  ou via event R2.
+- bcrypt cost 10 → 12 à la prochaine fenêtre (re-hash au login).

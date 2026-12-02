@@ -68,6 +68,11 @@ type Server struct {
 	// /overview (workersEnabled) — false en mode standby (WORKERS_ENABLED=false).
 	// Injecté via WithWorkersEnabled ; défaut true (mono-instance).
 	workersEnabled bool
+	// SECT-AUDIT-2026-12 : environnement de déploiement (development |
+	// staging | production). Injecté via WithEnvironment (main.go) ;
+	// vide = hors production (routes dev actives). Gate les routes de
+	// simulation de paiement et durcit le webhook GeniusPay.
+	appEnvironment string
 	// ADR-0012 (monitoring P5) : échantillonneur de requêtes (p50/p95
 	// par endpoint — injecté en fin de signature NewServer car le
 	// middleware sampling est monté à la construction) + config des
@@ -200,6 +205,16 @@ func (s *Server) WithWorkerRegistry(reg *monitoring.WorkerRegistry) *Server {
 // affiche alors honnêtement « standby » au lieu de workers à 0 runs).
 func (s *Server) WithWorkersEnabled(enabled bool) *Server {
 	s.workersEnabled = enabled
+	return s
+}
+
+// WithEnvironment injecte l'environnement de déploiement (SECT-AUDIT-2026-12).
+// Utilisé pour désactiver en production les routes de développement
+// (confirm-payment V1 « simulation ») et durcir le webhook GeniusPay
+// (rejet des événements sandbox). Défaut "" = comportement historique
+// hors production (routes actives).
+func (s *Server) WithEnvironment(env string) *Server {
+	s.appEnvironment = env
 	return s
 }
 
@@ -412,6 +427,11 @@ func (s *Server) setupRouter(corsOrigins []string, authMiddleware func(http.Hand
 		MaxAge:           300,
 	}))
 
+	// SECT-AUDIT-2026-12 (B4) : le WebSocket de surveillance valide désormais
+	// l'Origin à l'upgrade (cross-site WebSocket hijacking) — mêmes origines
+	// que le CORS. Voir surveillance_hub.go (checkSurveillanceOrigin).
+	setSurveillanceWSAllowedOrigins(corsOrigins)
+
 	// Health check (public)
 	// /health pour Render healthCheckPath (sans préfixe /api)
 	// /api/health pour le rewrite Vercel (préfixe /api/* → Go /api/*)
@@ -424,26 +444,37 @@ func (s *Server) setupRouter(corsOrigins []string, authMiddleware func(http.Hand
 	r.Get("/api/health/db", s.healthDB)
 
 	// Auth routes publiques
+	// SECT-AUDIT-2026-12 (H2) : rate limiting par IP (+ IP+email pour le
+	// login) sur les endpoints sensibles — anti credential-stuffing,
+	// anti email-bombing (password-reset → Resend), anti création de
+	// comptes en masse. Plafonds calibrés NAT/egress (auth_rate_limit.go).
 	r.Group(func(r chi.Router) {
-		r.Post("/api/auth/login", s.login)
-		r.Post("/api/auth/refresh", s.refresh)
+		r.With(withLoginLimit(loginIdentityLimiter, loginIPLimiter)).Post("/api/auth/login", s.login)
+		r.With(withIPLimit(refreshIPLimiter)).Post("/api/auth/refresh", s.refresh)
 		r.Post("/api/auth/logout", s.logout)
 		// SELF-SERVICE RESET (000054) : "mot de passe oublié" — 2 endpoints publics.
 		// requestPasswordReset : toujours 200 (anti-énumération).
 		// confirmPasswordReset : valide le token + définit le nouveau mot de passe.
-		r.Post("/api/auth/password-reset", s.requestPasswordReset)
-		r.Post("/api/auth/password-reset/confirm", s.confirmPasswordReset)
+		r.With(withIPLimit(passwordResetIPLimiter)).Post("/api/auth/password-reset", s.requestPasswordReset)
+		r.With(withIPLimit(passwordResetConfirmIPLimiter)).Post("/api/auth/password-reset/confirm", s.confirmPasswordReset)
 		// SECT-B2C-SOUSCRIPTION-AUTO : souscription B2C publique (enseignant
 		// freelance). Crée auto étab personnel + user ENSEIGNANT + abonnement.
-		r.Post("/api/subscriptions/b2c", s.createB2CSubscription)
+		r.With(withIPLimit(subscriptionIPLimiter)).Post("/api/subscriptions/b2c", s.createB2CSubscription)
 		// SECT-B2B-FACTURATION : self-service B2B (inscription établissement).
-		r.Post("/api/subscriptions/b2b", s.createB2BSubscription)
+		r.With(withIPLimit(subscriptionIPLimiter)).Post("/api/subscriptions/b2b", s.createB2BSubscription)
 		// SECT-B2B-ANTI-ABUS : vérification email + validation admin + liste en attente
 		r.Get("/api/b2b/verify-email", s.verifyB2BEmail)
 		// SECT-B2B-FACTURATION : paiement Wave capitation B2B.
 		r.Post("/api/subscriptions/b2b/{id}/initiate-payment", s.initiateB2BPayment)
 		// SECT-B2C-PAIEMENT : confirmation de paiement (V1 simulation, V2 CinetPay).
 		// Active l'abonnement EN_ATTENTE_PAIEMENT → ACTIF.
+		// SECT-AUDIT-2026-12 (C1) : la V1 « simulation » activait un
+		// abonnement SANS aucune vérification de paiement sur une route
+		// PUBLIQUE (Premium gratuit en 2 requêtes, zéro auth). En production
+		// le handler renvoie 404 (le gate est dans le handler car les routes
+		// sont enregistrées dans NewServer, AVANT WithEnvironment — la
+		// valeur n'est fiable qu'au moment de la requête). Le paiement réel
+		// passe par initiate-payment + webhook GeniusPay signé.
 		r.Post("/api/subscriptions/b2c/{id}/confirm-payment", s.confirmB2CPayment)
 		// SECT-GENIUSPAY-WAVE : paiement Wave via GeniusPay (V2, remplace la V1 simulation).
 		// initiate-payment : crée le paiement Wave → retourne paymentUrl pour redirection.

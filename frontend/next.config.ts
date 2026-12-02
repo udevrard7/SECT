@@ -1,19 +1,31 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // SECT-AUDIT-2026-12 (B2) : ignoreBuildErrors RETIRÉ — tsc --noEmit passe
+  // propre ; masquer les erreurs de typage pouvait cacher des régressions
+  // sécurité (gestion de rôles/tokens) jusqu'à la prod.
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
   reactStrictMode: true,
+  // SECT-AUDIT-2026-12 (B1) : ne pas exposer X-Powered-By: Next.js.
+  poweredByHeader: false,
   // CLEANUP (audit 2026-09) : unpdf/pdfjs-dist/mammoth retirés — seul
   // src/lib/text-extraction.ts (supprimé, code mort) les utilisait.
   // La génération PDF passe par @react-pdf/renderer (routes /api/**/pdf).
   images: {
+    // SECT-AUDIT-2026-12 (M3) : hostnames ÉPINGLÉS (avant : wildcards
+    // **.r2.cloudflarestorage.com / **.onrender.com / **.vercel.app —
+    // n'importe quel bucket R2 / app Render / site vercel.app était un host
+    // valide pour l'optimiseur d'images Next = Server-Side Image Fetching
+    // arbitraire via toute URL d'image contrôlable par l'utilisateur).
     remotePatterns: [
-      { protocol: 'https', hostname: '**.r2.cloudflarestorage.com' },
-      { protocol: 'https', hostname: '**.onrender.com' },
-      { protocol: 'https', hostname: 'vercel.com' },
-      { protocol: 'https', hostname: '**.vercel.app' },
+      // Bucket R2 SECT uniquement (couvertures bibliothèque, avatars).
+      { protocol: "https", hostname: "d660691a2e73198bf41951c45f92e86b.r2.cloudflarestorage.com" },
+      { protocol: "https", hostname: "pub-d660691a2e73198bf41951c45f92e86b.r2.dev" },
+      // Domaines SECT.
+      { protocol: "https", hostname: "sect.ftci.fr" },
+      { protocol: "https", hostname: "api.sect.ftci.fr" },
     ],
   },
   // BUGFIX (QUOTA-FIX-1) : rewrites /api/* → Render déplacés vers vercel.json.
@@ -30,16 +42,16 @@ const nextConfig: NextConfig = {
   // routes) puis fallback sur le proxy. Aucun impact en production (gated par
   // NODE_ENV === 'development').
   async rewrites() {
-    if (process.env.NODE_ENV === 'development') {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'
+    if (process.env.NODE_ENV === "development") {
+      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
       return [
         {
-          source: '/api/:path*',
+          source: "/api/:path*",
           destination: `${backendUrl}/api/:path*`,
         },
-      ]
+      ];
     }
-    return []
+    return [];
   },
 };
 

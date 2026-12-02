@@ -339,22 +339,29 @@ func (s *Server) geniuspayWebhook(w http.ResponseWriter, r *http.Request) {
 	ts := r.Header.Get("X-Webhook-Timestamp")
 	event := r.Header.Get("X-Webhook-Event")
 
-	// 2. Vérifier la signature (sauf si webhook secret non configuré → mode dev,
-	// on accepte mais on log un warning)
+	// 2. Vérifier la signature — FAIL-CLOSED (SECT-AUDIT-2026-12, H1).
+	// AVANT : un GENIUSPAY_WEBHOOK_SECRET vide → acceptation SANS vérification
+	// (simple warning). En prod le secret n'était PAS configuré : n'importe qui
+	// pouvait activer/prolonger des abonnements via un payload forgé
+	// (amount:0 contournait même le contrôle de montant).
+	// APRÈS : 503 tant que le secret n'est pas posé — même posture que le
+	// webhook Telegram (telegram_handlers.go). Rien n'est traité sans
+	// signature valide.
 	webhookSecret := s.geniusPayWebhookSecret
 	if webhookSecret == "" {
-		slog.Warn("geniuspayWebhook: WEBHOOK_SECRET non configuré — acceptation sans vérif (dev only)",
+		slog.Error("geniuspayWebhook: GENIUSPAY_WEBHOOK_SECRET non configuré — rejet (fail-closed)",
 			"event", event)
-	} else {
-		if err := geniuspay.VerifySignature(string(rawPayload), sig, ts, webhookSecret); err != nil {
-			slog.Warn("geniuspayWebhook: signature invalide, rejet",
-				"event", event, "error", err.Error())
-			// Retourner 200 quand même pour ne pas leak d'info (un attaquant ne doit
-			// pas savoir si la signature a été vérifiée). Mais ne pas traiter.
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]bool{"received": true})
-			return
-		}
+		writeJSONError(w, http.StatusServiceUnavailable, "webhook non configuré")
+		return
+	}
+	if err := geniuspay.VerifySignature(string(rawPayload), sig, ts, webhookSecret); err != nil {
+		slog.Warn("geniuspayWebhook: signature invalide, rejet",
+			"event", event, "error", err.Error())
+		// Retourner 200 quand même pour ne pas leak d'info (un attaquant ne doit
+		// pas savoir si la signature a été vérifiée). Mais ne pas traiter.
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"received": true})
+		return
 	}
 
 	// 3. Parser le payload
@@ -398,6 +405,25 @@ func (s *Server) handleGeniusPaySuccess(ctx context.Context, payload geniuspay.W
 	ref := payload.Data.Reference
 	if ref == "" {
 		slog.Error("handleGeniusPaySuccess: webhook sans référence")
+		return
+	}
+
+	// SECT-AUDIT-2026-12 (H1) : un payment.success a TOUJOURS un montant
+	// strictement positif chez GeniusPay. amount <= 0 = payload forgé ou
+	// corrompu → rejet net (avant, amount:0 contournait le contrôle de
+	// montant ci-dessous).
+	if payload.Data.Amount <= 0 {
+		slog.Error("handleGeniusPaySuccess: montant invalide (<= 0) — rejet",
+			"ref", ref, "amount", payload.Data.Amount)
+		return
+	}
+
+	// SECT-AUDIT-2026-12 (B5) : en production, rejeter les événements
+	// sandbox (les secrets sandbox/live peuvent diverger ; un paiement
+	// sandbox ne doit JAMAIS activer un abonnement live).
+	if s.appEnvironment == "production" && payload.Environment == "sandbox" {
+		slog.Error("handleGeniusPaySuccess: événement sandbox rejeté en production",
+			"ref", ref, "environment", payload.Environment)
 		return
 	}
 

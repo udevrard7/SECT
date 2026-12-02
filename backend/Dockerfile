@@ -50,7 +50,10 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build \
     ./cmd/api
 
 # --- Stage 2: Runtime ---
-FROM alpine:3.20
+# SECT-AUDIT-2026-12 : alpine 3.20 → 3.22 (3.20 = EOL support communautaire
+# depuis mai 2026 ; 3.22 reçoit encore les correctifs de sécurité des paquets
+# ca-certificates/tzdata/qpdf/poppler-utils).
+FROM alpine:3.22
 
 # Installer ca-certificates (nécessaire pour HTTPS vers Neon/R2)
 # SECT-BIBLIO-7 : qpdf — déchiffre les PDFs « sécurité standard Acrobat » à

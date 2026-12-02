@@ -522,11 +522,18 @@ func (w *DocumentAnalyzerWorker) RecoverInterruptedAnalyses(ctx context.Context)
 		w.logger.Info("Normalized stuck EN_COURS documents (no text) to EN_ATTENTE", "count", ct2.RowsAffected())
 	}
 
+	// SECT-AUDIT-2026-12 (H2) : AVANT, ce recover réinjectait à CHAQUE
+	// redémarrage TOUS les documents avec texte mais sans chapitres — y
+	// compris ceux déjà ANALYSÉS (sans chapitres trouvés : ANALYSE) ou en
+	// ERREUR → replay infini brûlant le quota IA. APRÈS : seuls les
+	// documents EN_ATTENTE/EN_COURS récents (< 14 jours) sont repris.
 	rows, err := tx.Query(ctx, `
                 SELECT d."id"
                 FROM "Document" d
                 WHERE d."contenuTexte" IS NOT NULL
                   AND d."deletedAt" IS NULL
+                  AND d."statutAnalyse" IN ('EN_ATTENTE', 'EN_COURS')
+                  AND d."updatedAt" > NOW() - INTERVAL '14 days'
                   AND NOT EXISTS (
                     SELECT 1 FROM "Chapter" c WHERE c."documentId" = d."id"
                   )

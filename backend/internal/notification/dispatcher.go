@@ -296,30 +296,34 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event Event) {
 		})
 	}
 
-	// 3. Lecture préférences (non bloquant — défaut push+email si absent)
-	pref := d.fetchPreferences(ctx, event.UserID, event.Categorie)
+	// 3→7. Canaux asynchrones (préférences, web push, FCM, email, Telegram).
+	// SECT-AUDIT-2026-12 (H5) : AVANT, fetchPreferences/sendPush/SendToUser
+	// utilisaient le contexte de la REQUÊTE HTTP appelante : (a) leur latence
+	// réseau s'ajoutait à la réponse de la mutation métier ; (b) dès que la
+	// réponse partait, r.Context() était ANNULÉ → push web/FCM coupés en
+	// plein vol, silencieusement (notifications mobiles aléatoirement perdues).
+	// APRÈS : goroutine fire-and-forget avec contexte détaché borné 60s.
+	// L'INSERT in-app et le broadcast SSE restent synchrones.
+	go func() {
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer bgCancel()
 
-	// 4. Web push (SECT-NOTIF-VAPID-1 — hook pour plus tard)
-	if pref.pushEnabled {
-		d.sendPush(ctx, event.UserID, ssePayload)
-	}
-
-	// 5. Email
-	if pref.emailEnabled && event.Email != nil && d.mailer != nil {
-		d.sendEmail(event.UserID, *event.Email)
-	}
-
-	// 6. FCM mobile push (Android + iOS) — if FCMSender configured
-	if d.fcmSender != nil {
-		d.fcmSender.SendToUser(ctx, event.UserID, ssePayload)
-	}
-
-	// 7. Telegram (SECT-NOTIF-TELEGRAM-1) — chat_id User.telegramChatId requis
-	// (liaison deep-link depuis /profil) + préférence telegramEnabled
-	// (défaut true) + sender configuré.
-	if pref.telegramEnabled && d.telegramSender != nil {
-		d.sendTelegram(ctx, event, ssePayload)
-	}
+		pref := d.fetchPreferences(bgCtx, event.UserID, event.Categorie)
+		if pref.pushEnabled {
+			d.sendPush(bgCtx, event.UserID, ssePayload)
+		}
+		if d.fcmSender != nil {
+			d.fcmSender.SendToUser(bgCtx, event.UserID, ssePayload)
+		}
+		// sendEmail est lui-même non bloquant (goroutine interne pour l'envoi) ;
+		// le garde pref.emailEnabled est ici (sendEmail ne relit pas la préférence).
+		if pref.emailEnabled && event.Email != nil && d.mailer != nil {
+			d.sendEmail(event.UserID, *event.Email)
+		}
+		if pref.telegramEnabled && d.telegramSender != nil {
+			d.sendTelegram(bgCtx, event, ssePayload)
+		}
+	}()
 }
 
 // preferenceResult contient les préférences pour une catégorie.

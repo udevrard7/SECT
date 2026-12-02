@@ -81,6 +81,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 )
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -184,6 +185,12 @@ type Service struct {
 
 	synthMu chan struct{} // sémaphore : 3 synthèses concurrentes max
 
+	// SECT-AUDIT-2026-12 (H3) : singleflight par clé de cache — une classe
+	// entière qui clique play sur la MÊME page non cachée ne déclenche plus
+	// 3 requêtes Gemini pour 1 page (quota gratuit : 10 req/jour/modèle —
+	// chaque doublon précipitait la bascule MeloTTS « voix robotique »).
+	sf singleflight.Group
+
 	rlMu   sync.Mutex
 	rlReqs map[string][]time.Time // userID → horodatages (fenêtre 60 s)
 }
@@ -218,15 +225,6 @@ func (s *Service) SyntheseLecture(ctx context.Context, text, voice, vitesse, use
 		return nil, fmt.Errorf("trop de requêtes de synthèse — patientez quelques secondes")
 	}
 
-	// Sémaphore global : 3 synthèses simultanées max (CPU/RAM bornés sur
-	// l'instance, et cadence douce sur les APIs gratuites).
-	select {
-	case s.synthMu <- struct{}{}:
-		defer func() { <-s.synthMu }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-
 	v := bornesVitesse(parseVitesse(vitesse))
 
 	// 0. Cache disque (SECT-TTS-4) : la même (voix, vitesse, texte) déjà
@@ -239,6 +237,45 @@ func (s *Service) SyntheseLecture(ctx context.Context, text, voice, vitesse, use
 		return res, nil
 	}
 
+	// SECT-AUDIT-2026-12 (H3) : SINGLEFLIGHT sur la clé de cache. AVANT, le
+	// sémaphore (3 slots) laissait 3 requêtes Gemini concurrentes partir
+	// pour la MÊME page non cachée (classe entière qui clique play en même
+	// temps) : 3× le quota consommé pour 1 résultat, et l'audio corrompu
+	// (tmp fixe écrasé en interleaved — cf. cache.go) servi à toute la
+	// classe. APRÈS : une seule synthèse par clé, les autres appelants
+	// attendent et reçoivent le résultat (cache écrit entre-temps).
+	val, err, _ := s.sf.Do(cle, func() (any, error) {
+		// Double-check : le gagnant du Do a peut-être déjà écrit le cache.
+		if res := s.lireCacheAudio(cle); res != nil {
+			return res, nil
+		}
+
+		// Sémaphore global : 3 synthèses simultanées max (CPU/RAM bornés sur
+		// l'instance, et cadence douce sur les APIs gratuites) — pour les
+		// clés DISTINCTES ; la dédup même-clé est faite ci-dessus.
+		select {
+		case s.synthMu <- struct{}{}:
+			defer func() { <-s.synthMu }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+
+		return s.syntheseChaine(ctx, text, voice, v, cle)
+	})
+	if err != nil {
+		return nil, err
+	}
+	res, _ := val.(*Result)
+	if res == nil {
+		return nil, fmt.Errorf("synthèse vocale indisponible (tous les fournisseurs gratuits ont échoué) — réessayez dans quelques minutes")
+	}
+	return res, nil
+}
+
+// syntheseChaine — Gemini (la perle) puis Cloudflare MeloTTS (dernier
+// secours indépendant de Google). Écrit le cache disque en cas de succès.
+// Appelée sous singleflight + sémaphore (SyntheseLecture).
+func (s *Service) syntheseChaine(ctx context.Context, text, voice string, v float64, cle string) (*Result, error) {
 	// 1. Gemini (la perle) — si clé présente et pas en cooldown.
 	// NOTE : une voix « edge:… » héritée d'un ancien réglage local du
 	// navigateur n'existe plus — normaliserVoix la blanchit vers Kore

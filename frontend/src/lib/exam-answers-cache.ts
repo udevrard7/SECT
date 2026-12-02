@@ -269,3 +269,26 @@ export function isSnapshotFresh(snapshot: ExamSnapshot | null, maxAgeMs: number 
   if (!snapshot) return false
   return Date.now() - snapshot.savedAt < maxAgeMs
 }
+
+/**
+ * clearAllExamData — supprime TOUTES les données d'examen locales
+ * (réponses + snapshots) de IndexedDB.
+ *
+ * SECT-AUDIT-2026-12 (M1) : appelé au logout (auth-store) et à la soumission
+ * définitive d'une session — sur un poste partagé (salle d'examen,
+ * cybercafé), les réponses et sujets ne doivent PAS rester indéfiniment
+ * dans le profil du navigateur de l'utilisateur précédent.
+ */
+export async function clearAllExamData(): Promise<void> {
+  try {
+    if (typeof indexedDB === 'undefined') return
+    await new Promise<void>((resolve) => {
+      const req = indexedDB.deleteDatabase(DB_NAME)
+      req.onsuccess = () => resolve()
+      req.onerror = () => resolve()
+      req.onblocked = () => resolve()
+    })
+  } catch {
+    // best-effort : la purge SW (PURGE_USER_DATA) couvre aussi ce cas.
+  }
+}

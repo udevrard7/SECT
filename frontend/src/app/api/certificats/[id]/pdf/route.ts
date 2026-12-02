@@ -62,7 +62,7 @@ export async function GET(
     if (!res.ok) {
       const errText = await res.text().catch(() => 'erreur backend')
       return NextResponse.json(
-        { error: `backend error: ${res.status}`, detail: errText.substring(0, 200) },
+        { error: `backend error: ${res.status}` },
         { status: res.status }
       )
     }
@@ -131,7 +131,7 @@ export async function GET(
   } catch (err) {
     console.error('[certificats/pdf] Error:', err)
     return NextResponse.json(
-      { error: 'erreur génération PDF', detail: err instanceof Error ? err.message : 'unknown' },
+      { error: 'erreur génération PDF' },
       { status: 500 }
     )
   }

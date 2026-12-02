@@ -45,6 +45,13 @@ type FCMSender struct {
 	projectID  string
 	serviceKey string // JSON service account key
 
+	// SECT-AUDIT-2026-12 (H4) : client HTTP dédié avec timeout — AVANT,
+	// http.DefaultClient (SANS timeout) : un fcm.googleapis.com qui pendait
+	// bloquait l'envoi à vie et, couplé au mutex OAuth (getAccessToken tenait
+	// le lock PENDANT l'appel réseau), sérialisait TOUS les envois FCM du
+	// process (pile-up de goroutines, fanout d'annonces gelé).
+	httpClient *http.Client
+
 	// Token cache (protected by mu)
 	mu          sync.Mutex
 	accessToken string // Cached OAuth2 access token
@@ -90,6 +97,7 @@ func NewFCMSender(pool *pgxpool.Pool, logger *slog.Logger, projectID, serviceKey
 		logger:     logger,
 		projectID:  projectID,
 		serviceKey: serviceKey,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
@@ -141,10 +149,10 @@ func (s *FCMSender) getDeviceTokens(ctx context.Context, userID string) ([]Mobil
 	var tokens []MobileDeviceToken
 	err := appdb.WithTx(ctx, s.pool, appdb.SystemClaims(), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT "id", "userId", "token", "platform", "bundleId", "createdAt", "updatedAt"
-			FROM "MobileDeviceToken"
-			WHERE "userId" = $1 AND "active" = true
-			ORDER BY "updatedAt" DESC`, userID)
+                        SELECT "id", "userId", "token", "platform", "bundleId", "createdAt", "updatedAt"
+                        FROM "MobileDeviceToken"
+                        WHERE "userId" = $1 AND "active" = true
+                        ORDER BY "updatedAt" DESC`, userID)
 		if err != nil {
 			return err
 		}
@@ -244,7 +252,7 @@ func (s *FCMSender) sendFCMMessage(ctx context.Context, deviceToken string, topi
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		s.logger.Warn("FCMSender: HTTP request failed", "error", err)
 		return
@@ -277,17 +285,23 @@ func (s *FCMSender) sendFCMMessage(ctx context.Context, deviceToken string, topi
 // getAccessToken retrieves an OAuth2 access token for the FCM API
 // using the service account key (JWT grant flow). Caches the token until expiry.
 // Thread-safe: protected by sync.Mutex.
+// SECT-AUDIT-2026-12 (H4) : le mutex n'est PLUS tenu pendant l'appel réseau
+// (exchangeJWTForToken) — avant, un oauth2.googleapis.com lent/pendant
+// bloquait TOUS les envois FCM du process (chaque goroutine attendait le
+// lock). Double-checked locking : le refresh se fait hors lock, et on ne
+// pose le nouveau token que si personne ne l'a fait entre-temps.
 func (s *FCMSender) getAccessToken(ctx context.Context) (string, error) {
+	// Fast path : token encore valide (marge 60s).
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Return cached token if still valid (with 60s safety margin)
 	now := time.Now().Unix()
 	if s.accessToken != "" && now < s.tokenExpiry-60 {
-		return s.accessToken, nil
+		tok := s.accessToken
+		s.mu.Unlock()
+		return tok, nil
 	}
+	s.mu.Unlock()
 
-	// Parse the service account key JSON
+	// Refresh hors mutex (parsing + signature + échange réseau).
 	var key serviceAccountKey
 	if err := json.Unmarshal([]byte(s.serviceKey), &key); err != nil {
 		return "", fmt.Errorf("fcm: failed to parse service account key: %w", err)
@@ -317,9 +331,16 @@ func (s *FCMSender) getAccessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("fcm: failed to exchange JWT for token: %w", err)
 	}
 
-	// Cache the token
+	// Slow path sous mutex : un concurrent a peut-être déjà rafraîchi.
+	s.mu.Lock()
+	if s.accessToken != "" && time.Now().Unix() < s.tokenExpiry-60 {
+		tok := s.accessToken
+		s.mu.Unlock()
+		return tok, nil
+	}
 	s.accessToken = token
 	s.tokenExpiry = now + int64(expiresIn)
+	s.mu.Unlock()
 
 	s.logger.Debug("FCMSender: access token refreshed", "expiresIn", expiresIn)
 	return s.accessToken, nil
@@ -398,6 +419,11 @@ func buildAndSignJWT(clientEmail, tokenURI string, privateKey *rsa.PrivateKey) (
 	return signingInput + "." + signatureB64, nil
 }
 
+// oauthHTTPClient — client dédié pour l'échange JWT→token OAuth2 (10s),
+// SECT-AUDIT-2026-12 (H4) : http.DefaultClient (sans timeout) pouvait pendre
+// indéfiniment sur oauth2.googleapis.com.
+var oauthHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 // exchangeJWTForToken exchanges a signed JWT for an OAuth2 access token.
 func exchangeJWTForToken(ctx context.Context, tokenURI, jwt string) (accessToken string, expiresIn int, err error) {
 	// POST to token_uri with grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
@@ -411,7 +437,9 @@ func exchangeJWTForToken(ctx context.Context, tokenURI, jwt string) (accessToken
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := http.DefaultClient.Do(req)
+	// SECT-AUDIT-2026-12 (H4) : client avec timeout (fonction package-level —
+	// pas d'accès à s.httpClient ; avant : http.DefaultClient SANS timeout).
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -445,9 +473,9 @@ func exchangeJWTForToken(ctx context.Context, tokenURI, jwt string) (accessToken
 func (s *FCMSender) markDeviceInactive(ctx context.Context, deviceToken string) {
 	err := appdb.WithTx(ctx, s.pool, appdb.SystemClaims(), func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
-			UPDATE "MobileDeviceToken"
-			SET "active" = false, "updatedAt" = NOW()
-			WHERE "token" = $1`, deviceToken)
+                        UPDATE "MobileDeviceToken"
+                        SET "active" = false, "updatedAt" = NOW()
+                        WHERE "token" = $1`, deviceToken)
 		return err
 	})
 	if err != nil {

@@ -40,6 +40,14 @@ const PRECACHE_URLS = [
   '/favicon.png',
 ]
 
+// SECT-AUDIT-2026-12 (H2) : allowlist des SEULES API GET publiques (sans
+// données personnelles) autorisées dans le Cache Storage.
+const PUBLIC_API_CACHEABLE = [
+  '/api/health',
+  '/api/maintenance-status',
+  '/api/turnstile/site-key',
+]
+
 // ─── INSTALL : pré-cache l'app shell ───
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -84,7 +92,15 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/auth')) return
 
   // ─── API GET : network-first, fallback cache ───
+  // SECT-AUDIT-2026-12 (H2) : AVANT, TOUTES les réponses 200 /api/* étaient
+  // mises en Cache Storage SANS TTL ni purge au logout — sur un poste partagé
+  // (salle d'examen, cybercafé), l'utilisateur suivant pouvait lire les
+  // notes/emails/contenus du précédent dans devtools → Cache Storage.
+  // APRÈS : seuls les endpoints PUBLICS sans données personnelles sont
+  // cachés (offline support). Le fallback offline des API authentifiées est
+  // retiré (elles doivent de toute façon être re-validées côté serveur).
   if (url.pathname.startsWith('/api/')) {
+    if (!PUBLIC_API_CACHEABLE.some((p) => url.pathname === p)) return
     event.respondWith(
       fetch(request)
         .then((response) => {
@@ -344,6 +360,39 @@ self.addEventListener('periodicsync', (event) => {
           )
         })
       })
+    )
+  }
+})
+
+// ─── PURGE AU LOGOUT (SECT-AUDIT-2026-12, H2+M1) ───
+// Le frontend (auth-store.logout) envoie {type: 'PURGE_USER_DATA'} : le SW
+// vide le Cache Storage runtime (ne reste que l'app shell public) et les DB
+// IndexedDB personnelles (réponses d'examen, snapshots, outbox offline).
+// Sur un poste partagé (salle d'examen, cybercafé), l'utilisateur suivant
+// ne retrouve plus les données du précédent dans devtools.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'PURGE_USER_DATA') {
+    event.waitUntil(
+      (async () => {
+        try {
+          // 1. Vider le cache runtime (pages/API potentiellement perso).
+          await caches.delete(RUNTIME_CACHE)
+          // 2. Supprimer les DB IndexedDB de données utilisateur.
+          const DBs = ['sect-exam-answers', 'sect-offline-outbox']
+          for (const name of DBs) {
+            try {
+              await indexedDB.deleteDatabase(name)
+            } catch (e) {
+              /* best-effort */
+            }
+          }
+          if (self.registration.showNotification) {
+            // silencieux — pas de notification : la purge est invisible
+          }
+        } catch (e) {
+          console.error('[SW] PURGE_USER_DATA failed:', e)
+        }
+      })()
     )
   }
 })

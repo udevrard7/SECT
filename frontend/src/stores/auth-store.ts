@@ -137,6 +137,19 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     try {
       await fetch('/api/go-auth/logout', { method: 'POST' })
     } catch {}
+    // SECT-AUDIT-2026-12 (H2+M1) : purge des données locales de session sur
+    // poste partagé (salle d'examen, cybercafé) — le Service Worker vide le
+    // Cache Storage runtime + les DB IndexedDB personnelles, et les réponses
+    // d'examen locales sont supprimées. Best-effort : ne bloque jamais le logout.
+    try {
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'PURGE_USER_DATA' })
+      }
+    } catch {}
+    try {
+      const { clearAllExamData } = await import('@/lib/exam-answers-cache')
+      await clearAllExamData()
+    } catch {}
     set({ user: null, isAuthenticated: false, isLoading: false, hasCheckedSession: true, mustChangePassword: false })
   },
 

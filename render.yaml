@@ -36,7 +36,7 @@ services:
       # sect-app.vercel.app redirige vers lui). Les URLs *.vercel.app restent
       # autorisées : prod d'origine + previews git.
       - key: CORS_ORIGINS
-        value: "https://sect-app.vercel.app,https://sect-app-git-*.vercel.app,https://sect.ftci.fr"
+        value: "https://sect-app.vercel.app,https://sect.ftci.fr"
       # ── URL publique du frontend (pour liens reset password, etc.) ──
       - key: APP_BASE_URL
         value: "https://sect.ftci.fr"

@@ -247,7 +247,19 @@ type confirmPaymentResponse struct {
 // V2 (à venir) : cette route recevra le webhook CinetPay (ou sera appelée après
 // redirection utilisateur). On validera la transaction via l'API CinetPay avant
 // d'activer l'abonnement.
+//
+// SECT-AUDIT-2026-12 (C1 — CRITIQUE) : cette route publique activait un
+// abonnement SANS vérification de paiement (référence factice SIM_*) →
+// Prof Premium gratuit en 2 requêtes non authentifiées. En production le
+// handler répond désormais 404 : le paiement passe uniquement par
+// initiate-payment (GeniusPay) + webhook signé. La route reste active hors
+// production (development/staging) pour les tests end-to-end locaux.
 func (s *Server) confirmB2CPayment(w http.ResponseWriter, r *http.Request) {
+	if s.appEnvironment == "production" {
+		// 404 (pas 403) : ne pas révéler l'existence de la route en prod.
+		writeJSONError(w, http.StatusNotFound, "route introuvable")
+		return
+	}
 	aboID := chi.URLParam(r, "id")
 	if aboID == "" {
 		writeJSONError(w, http.StatusBadRequest, "id abonnement requis")

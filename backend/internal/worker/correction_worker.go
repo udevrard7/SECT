@@ -290,6 +290,15 @@ func (w *CorrectionWorker) RecoverInterruptedCorrections(ctx context.Context) {
 	_, _ = tx.Exec(ctx, "SELECT set_config('app.claims.user_id', 'system-worker', true), set_config('app.claims.role', 'ADMIN', true)")
 
 	// Chercher les réponses QRC/CODE sans noteIA (correction IA en attente)
+	// SECT-AUDIT-2026-12 (H2) : AVANT, ce recover réinjectait à CHAQUE
+	// redémarrage TOUTES les réponses sans noteIA — y compris celles déjà
+	// marquées ERREUR (markReponseError pose statusIA='ERREUR' avec
+	// noteIA=NULL) → des centaines de corrections historiques rejouées en
+	// boucle : quota IA brûlé en pure perte et worker séquentiel bloqué des
+	// heures (les nouvelles soumissions attendaient derrière).
+	// APRÈS : on saute les ERREUR (actionnables via l'UI) et on borne aux
+	// 7 derniers jours (les vieilles copies non corrigées relèvent d'une
+	// décision métier, pas d'un replay automatique).
 	rows, err := tx.Query(ctx, `
                 SELECT r."id", r."sessionId", r."questionId"
                 FROM "Reponse" r
@@ -299,6 +308,8 @@ func (w *CorrectionWorker) RecoverInterruptedCorrections(ctx context.Context) {
                   AND r."contenu" IS NOT NULL
                   AND q."type" IN ('QRC', 'CODE', 'REFLEXION')
                   AND s."statut" = 'SOUMISE'
+                  AND r."statusIA" IS DISTINCT FROM 'ERREUR'
+                  AND r."updatedAt" > NOW() - INTERVAL '7 days'
         `)
 	if err != nil {
 		w.logger.Error("RecoverCorrections: query failed", "error", err)

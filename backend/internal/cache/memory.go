@@ -125,6 +125,21 @@ func (c *SessionCache) FlushAndGetDirty(sessionID string) []*CachedSession {
 	return c.GetDirtySessions()
 }
 
+// MarkDirty re-marque une session comme dirty après un échec de flush
+// (SECT-AUDIT-2026-12, C3) : GetDirtySessions/FlushAndGetDirty marquent
+// « clean » AVANT l'écriture DB — si l'écriture échoue (cold start Neon,
+// panne réseau), la session doit redevenir dirty pour que le worker 30s la
+// retente, sinon les réponses ne seront JAMAIS re-flushées (perte définitive
+// au restart suivant). Idempotent : no-op si la session n'est plus en cache.
+func (c *SessionCache) MarkDirty(sessionID string) {
+	if val, ok := c.store.Load(sessionID); ok {
+		sess := val.(*CachedSession)
+		sess.mu.Lock()
+		sess.Dirty = true
+		sess.mu.Unlock()
+	}
+}
+
 // RemoveSession supprime une session du cache (après submit).
 // Invalide aussi le cache d'ownership (OWNERSHIP-CACHE-1).
 func (c *SessionCache) RemoveSession(sessionID string) {

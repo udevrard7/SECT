@@ -232,6 +232,16 @@ function SouscrireB2CContent() {
       )
 
       if (data?.paymentUrl) {
+        // SECT-AUDIT-2026-12 (M6) : allowlist anti-phishing — ne jamais
+        // rediriger vers un domaine de paiement inconnu.
+        const { isAllowedPaymentUrl } = await import('@/lib/payment-url-guard')
+        if (!isAllowedPaymentUrl(data.paymentUrl)) {
+          console.error('[souscrire-b2c] paymentUrl non autorisée — redirection bloquée')
+          toast.error('Paiement impossible', {
+            description: "L'URL de paiement reçue est invalide. Contactez le support.",
+          })
+          return
+        }
         toast.success('Redirection vers Wave...', {
           description: 'Vous allez être redirigé vers la page de paiement sécurisée.',
         })

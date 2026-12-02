@@ -104,19 +104,51 @@ func (s *Service) ecrireCacheAudio(cle string, res *Result) {
 	_ = purgerCacheAudioSiGros()
 
 	base := filepath.Join(cacheAudioDir, cle)
-	audioTmp, metaTmp := base+".audio.tmp", base+".meta.tmp"
 
-	meta := strings.Join([]string{res.ContentType, res.Provider, res.Model}, "|") + "\n"
-	if os.WriteFile(metaTmp, []byte(meta), 0o600) != nil {
+	// SECT-AUDIT-2026-12 (H3) : AVANT, le tmp portait un nom FIXE
+	// (<clé>.audio.tmp) — deux synthèses concurrentes de la MÊME page
+	// (une classe entière clique play sur une page non cachée) écrivaient
+	// le même fichier en interleaved → l'entrée corrompue était renommée
+	// puis servie à toute la classe indéfiniment (audio haché).
+	// APRÈS : tmp unique (os.CreateTemp) — écritures isolées, renommage
+	// atomique, l'entrée finale est toujours complète.
+	metaF, err := os.CreateTemp(cacheAudioDir, "tts-meta-*")
+	if err != nil {
 		return
 	}
-	if os.WriteFile(audioTmp, res.Audio, 0o600) != nil {
+	metaTmp := metaF.Name()
+	audioF, err := os.CreateTemp(cacheAudioDir, "tts-audio-*")
+	if err != nil {
+		_ = metaF.Close()
 		_ = os.Remove(metaTmp)
 		return
+	}
+	audioTmp := audioF.Name()
+
+	meta := strings.Join([]string{res.ContentType, res.Provider, res.Model}, "|") + "\n"
+	if _, werr := metaF.WriteString(meta); werr != nil {
+		_ = metaF.Close()
+		_ = audioF.Close()
+		_ = os.Remove(metaTmp)
+		_ = os.Remove(audioTmp)
+		return
+	}
+	if werr := metaF.Close(); werr != nil {
+		_ = os.Remove(metaTmp)
+	}
+	if _, werr := audioF.Write(res.Audio); werr != nil {
+		_ = audioF.Close()
+		_ = os.Remove(metaTmp)
+		_ = os.Remove(audioTmp)
+		return
+	}
+	if werr := audioF.Close(); werr != nil {
+		_ = os.Remove(audioTmp)
 	}
 	// Renommer l'AUDIO en dernier : sa présence est la condition de
 	// validité d'une entrée (un meta orphelin est ignoré à la lecture).
 	if os.Rename(metaTmp, base+".meta") != nil {
+		_ = os.Remove(metaTmp)
 		_ = os.Remove(audioTmp)
 		return
 	}
