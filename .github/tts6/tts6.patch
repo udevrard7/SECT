@@ -1,0 +1,435 @@
+diff --git a/backend/cmd/api/main.go b/backend/cmd/api/main.go
+index aea46cc..7b0b4f7 100644
+--- a/backend/cmd/api/main.go
++++ b/backend/cmd/api/main.go
+@@ -36,7 +36,7 @@ func main() {
+     }))
+     slog.SetDefault(logger)
+ 
+-    logger.Info("starting SECT API server", "version", "0.2.0")
++    logger.Info("starting SECT API server", "version", "0.3.0")
+ 
+     // ADR-0013 §6 Phase 3 : pool réplique (nil = flag OFF). Déclaré au
+     // niveau main pour l'injection via setter APRÈS NewServer.
+diff --git a/backend/internal/transport/http/handlers.go b/backend/internal/transport/http/handlers.go
+index 0beb83b..9ae8971 100644
+--- a/backend/internal/transport/http/handlers.go
++++ b/backend/internal/transport/http/handlers.go
+@@ -22,7 +22,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+     _ = json.NewEncoder(w).Encode(map[string]string{
+         "status":  "ok",
+         "service": "sect-api",
+-        "version": "0.2.0",
++        "version": "0.3.0",
+     })
+ }
+ 
+diff --git a/backend/internal/tts/podcast.go b/backend/internal/tts/podcast.go
+index 0ebb07d..db144b6 100644
+--- a/backend/internal/tts/podcast.go
++++ b/backend/internal/tts/podcast.go
+@@ -1,5 +1,7 @@
+ // podcast.go — SECT-TTS-3 : PODCASTS MULTI-VOIX 0 coût (exam-prep),
+-// SECT-TTS-5 : FORMAT ÉMISSION DE RADIO avec personnages nommés.
++// SECT-TTS-5 : FORMAT ÉMISSION DE RADIO avec personnages nommés,
++// SECT-TTS-6 : MULTI-LOCUTEURS NATIFS Gemini — le duo studio tient
++// véritablement à l'antenne, à toutes les générations.
+ //
+ // Le script de podcast généré par l'IA est un dialogue entre deux
+ // PERSONNAGES NOMMÉS (identité fixe imposée par le prompt worker) :
+@@ -9,20 +11,25 @@
+ //    <ligne vide>
+ //    Dr Brou : Bonsoir Aya ! Ravi d'être ce soir dans votre studio…
+ //
+-// SynthesePodcast synthétise chaque réplique avec la voix de SON
+-// locuteur, puis assemble l'épisode complet :
++// SynthesePodcast synthétise le dialogue et assemble l'épisode complet :
+ //
+-//  1. GEMINI STUDIO DUO (primaire) — Puck (Aya Konan, animatrice
+-//     pétillante) + Charon (Dr Kouassi Brou, expert posé et précis) :
+-//     WAV 24 kHz mono 16 bits, PCM concaténés avec une RESPIRATION de
+-//     ~350 ms entre deux prises de parole (le rythme d'une vraie
+-//     conversation d'antenne, pas d'un collage).
+-//     SECT-TTS-5 : chaque réplique est précédée d'une INSTRUCTION DE
+-//     JEU propre au personnage (même mécanisme éprouvé
+-//     qu'instructionVitesse : on dirige l'interprète studio en langage
+-//     naturel, sans déformer l'audio) — l'animatrice « pétillante
+-//     radio FM », l'expert « voix posée de spécialiste invité » :
+-//     c'est LE levier du rendu « vraie émission de radio ».
++//  1. GEMINI STUDIO DUO MULTI-LOCUTEURS (primaire, SECT-TTS-6) — la
++//     génération TTS Gemini sait jouer un dialogue à deux voix dans UNE
++//     SEULE requête (speechConfig.multiSpeakerVoiceConfig) : Zephyr
++//     (Aya Konan, animatrice pétillante) + Charon (Dr Kouassi Brou,
++//     expert posé et précis). Le script est découpé en TRONÇONS de
++//     ~4 à 8 répliques (≤ 2000 caractères) : un épisode de 6 min ne
++//     coûte plus que 3 à 5 requêtes au lieu de 15 à 27 requêtes
++//     réplique par réplique (SECT-TTS-5) — c'était LE goulot : le
++//     quota gratuit Gemini (10 req/jour et PAR MODÈLE) partait sur le
++//     premier épisode du jour et TOUS les suivants basculaient en
++//     MeloTTS voix unique robotique. Les répliques sont réétiquetées
++//     « Aya: » / « Dr Brou: » (convention Gemini TTS : nom, deux-points)
++//     pour correspondre aux noms de locuteurs du speechConfig : le
++//     modèle rend chaque tour de parole par la bonne voix, avec le
++//     contraste de jeu entre les deux interprètes (l'animatrice vive,
++//     l'expert posé) — le rendu « vraie émission de radio » devient
++//     la règle, pas l'exception.
+ //  2. MELOTTS VOIX UNIQUE (dernier secours) — le script entier en une
+ //     synthèse, SANS les marqueurs de locuteur (on ne fait pas lire
+ //     « Aya : » à voix haute) : on perd le contraste du dialogue,
+@@ -36,12 +43,16 @@
+ // (premium opt-in) sert des MP3 à concaténer.
+ //
+ // INVARIANTS :
+-//   - un échec de SEGMENT fait basculer le PODCAST ENTIER sur la couche
+-//     suivante : jamais de WAV et de MP3 mélangés dans un même fichier ;
++//   - un échec de TRONÇON fait basculer le PODCAST ENTIER sur la couche
++//     suivante : jamais de WAV et de MP3 mélangés dans un même fichier
++//     (un changement de moteur au milieu d'un épisode se remarque
++//     immédiatement — cf SECT-TTS-4) ; les tronçons Gemini entre eux
++//     peuvent, eux, changer de modèle (même famille studio, même PCM
++//     24 kHz) sans discontinuité audible ;
+ //   - PAS de rate-limit par utilisateur ici (autorise() est réservé à la
+ //     lecture à la demande) : un podcast est une génération serveur
+ //     unique déclenchée par un POST /audio — le sémaphore global (3
+-//     simultanées) reste acquis SEGMENT PAR SEGMENT pour rester équitable
++//     simultanées) reste acquis TRONÇON PAR TRONÇON pour rester équitable
+ //     avec les lecteurs de la bibliothèque ;
+ //   - Voxtral (Mistral, payant au caractère) reste HORS de cette chaîne —
+ //     il est proposé en option premium explicite côté worker (clonage de
+@@ -52,6 +63,7 @@ import (
+     "context"
+     "encoding/binary"
+     "fmt"
++    "sort"
+     "strings"
+ )
+ 
+@@ -60,17 +72,24 @@ import (
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+ const (
+-    // Duo studio Gemini (liste blanche voixStudio).
+-    voixPodcastAnimateur = "puck"   // Aya Konan — animatrice vive, enjouée
++    // Duo studio Gemini (liste blanche voixStudio) — SECT-TTS-6 :
++    // casting cohérent avec les PERSONNAGES. Aya Konan est une femme :
++    // Zephyr (voix féminine « Bright », lumineuse et enjouée) remplace
++    // Puck (voix masculine « Upbeat » du SECT-TTS-5 — incohérent avec
++    // le personnage) ; Dr Kouassi Brou reste Charon (voix masculine
++    // « Informative », posée et précise). Le duo femme vive / homme
++    // posé donne le contraste le plus net à l'antenne.
++    voixPodcastAnimateur = "zephyr" // Aya Konan — animatrice vive, enjouée
+     voixPodcastExpert    = "charon" // Dr Kouassi Brou — expert posé, précis
+ 
+-    // SECT-TTS-5 — instructions de jeu par personnage (le rendu
+-    // « émission de radio »). Même mécanisme éprouvé
+-    // qu'instructionVitesse : une consigne courte en langage naturel
+-    // PRÉCÉDÉE du texte, jamais mélangée dedans. L'interprète studio
+-    // Gemini suit la direction, il ne la lit pas.
+-    consigneJeuAnimateur = "Fais l'animatrice radio vive et souriante d'une émission éducative du soir : rythme entraînant, tonalité pétillante, transitions savourées.\n\n"
+-    consigneJeuExpert    = "Fais l'expert invité d'une émission de radio : voix posée, chaleureuse et précise, comme un spécialiste qui vulgarise avec passion à l'antenne.\n\n"
++    // SECT-TTS-6 — consigne de jeu UNIQUE pour le dialogue en
++    // multi-locuteurs (elle nomme les deux interprètes juste avant
++    // leurs répliques étiquetées : le modèle lie chaque étiquette à
++    // son locuteur du speechConfig ET à son jeu). Même mécanisme
++    // éprouvé qu'instructionVitesse : une consigne courte en langage
++    // naturel PRÉCÉDÉE du texte, jamais mélangée dedans — l'interprète
++    // studio la dirige, il ne la lit pas.
++    consigneJeuDialogue = "Lis cette conversation comme une véritable émission de radio éducative en direct : Aya est l'animatrice, à la voix féminine vive, pétillante et entraînante, qui mène l'antenne ; Dr Brou est l'expert invité, à la voix masculine posée, chaleureuse et précise. Respecte bien le contraste entre les deux voix et laisse la conversation respirer naturellement.\n\n"
+ 
+     // maxSegmentsPodcast — plafond défensif : un épisode sain de ~6 min
+     // fait 18 à 28 répliques (avant fusion) ; au-delà on dégrade en voix
+@@ -78,12 +97,23 @@ const (
+     // 200 appels API).
+     maxSegmentsPodcast = 60
+ 
+-    // silenceInterlocuteur — respiration insérée entre deux prises de
+-    // parole de locuteurs DIFFÉRENTS (Gemini/PCM uniquement — un vrai
+-    // tour de parole d'antenne respire). Les répliques consécutives
+-    // du MÊME locuteur sont fusionnées : la pause naturelle entre
+-    // phrases suffit.
+-    silenceInterlocuteur = 0.35
++    // Découpage en tronçons (SECT-TTS-6) — chaque requête Gemini
++    // multi-locuteurs porte au PLUS tailleChunkDialogue caractères de
++    // dialogue (≈ 2 min d'antenne — marge large sous les limites de
++    // sortie audio des modèles TTS) ET maxRepliquesChunk répliques.
++    // Un épisode de ~6 min (1000-1100 mots) tombe ainsi à 3 ou 4
++    // requêtes : le duo studio tient plusieurs épisodes par jour au
++    // lieu d'un seul.
++    tailleChunkDialogue = 2000
++    maxRepliquesChunk   = 8
++
++    // silenceSection — respiration entre deux TRONÇONS (Gemini/PCM
++    // uniquement) : la jonction de tronçons coïncide souvent avec une
++    // transition de l'émission (nouveau concept, quiz…), une pause un
++    // peu plus longue qu'une respiration de phrase sonne comme un
++    // « jingle muet » d'antenne. DANS un tronçon, c'est le modèle
++    // multi-locuteurs qui rythme les tours de parole naturellement.
++    silenceSection = 0.6
+ )
+ 
+ // segmentDialogue — une réplique attribuée à un locuteur.
+@@ -158,47 +188,103 @@ func texteSansMarqueurs(script string, segments []segmentDialogue) string {
+     return b.String()
+ }
+ 
+-// podcastGemini — une requête par prise de parole (répliques consécutives
+-// du même locuteur FUSIONNÉES), voix studio + instruction de jeu selon le
+-// personnage, puis concaténation PCM + respirations. Un échec quelconque
+-// → erreur (le PODCAST entier bascule sur la couche suivante — jamais de
+-// mélange de formats dans un même fichier).
++// podcastGemini — le dialogue est découpé en TRONÇONS (répliques
++// consécutives du même locuteur FUSIONNÉES d'abord), puis chaque
++// tronçon est synthétisé en UNE requête Gemini MULTI-LOCUTEURS :
++// étiquettes « Aya : » / « Dr Brou : » ↔ speechConfigDuo, consigne de
++// jeu préfixée, puis concaténation PCM + respirations de section. Un
++// échec quelconque → erreur (le PODCAST entier bascule sur la couche
++// suivante — jamais de mélange de formats dans un même fichier).
+ //
+-// SECT-TTS-5 : la fusion des répliques consécutives d'un même personnage
+-// réduit le nombre d'appels API (~30 % en moins sur un épisode type) —
+-// chaque requête économisée est un quota Gemini quotidien préservé.
++// SECT-TTS-6 : 3 à 5 requêtes par épisode au lieu de 15 à 27 — c'est
++// ce qui rend le duo studio soutenable dans le quota gratuit (10
++// req/jour et PAR MODÈLE, file de secours inter-modèles).
+ func (s *Service) podcastGemini(ctx context.Context, gem providerRow, segments []segmentDialogue) (*Result, error) {
+-    segments = regrouperSegments(segments)
+-    modele := ""
+-    wavs := make([][]byte, 0, len(segments))
++    chunks := formerChunks(regrouperSegments(segments))
++    modeles := make(map[string]bool, len(chunks))
++    wavs := make([][]byte, 0, len(chunks))
+ 
+-    for i, seg := range segments {
+-        vox, consigne := voixPodcastExpert, consigneJeuExpert
+-        if seg.Locuteur == "animateur" {
+-            vox, consigne = voixPodcastAnimateur, consigneJeuAnimateur
+-        }
++    for i, chunk := range chunks {
++        texte := consigneJeuDialogue + texteDialogueChunk(chunk)
+         res, err := s.segmentAvecSemaphore(ctx, func() (*Result, error) {
+-            return s.syntheseGemini(ctx, gem, consigne+seg.Texte, vox, 1)
++            return s.syntheseGeminiAvecConfig(ctx, gem, texte, speechConfigDuo())
+         })
+         if err != nil {
+-            return nil, fmt.Errorf("réplique %d/%d (voix %s): %w", i+1, len(segments), vox, err)
++            return nil, fmt.Errorf("tronçon %d/%d (%d répliques): %w", i+1, len(chunks), len(chunk), err)
+         }
+-        modele = res.Model
++        modeles[res.Model] = true
+         wavs = append(wavs, res.Audio)
+     }
+ 
+-    pcm, rate, err := concatWAV(wavs)
++    pcm, rate, err := concatWAV(wavs, silenceSection)
+     if err != nil {
+         return nil, err
+     }
++    liste := make([]string, 0, len(modeles))
++    for m := range modeles {
++        liste = append(liste, m)
++    }
++    sort.Strings(liste)
+     return &Result{
+         Audio:       encapsulerWAV(pcm, rate),
+         ContentType: "audio/wav",
+         Provider:    "gemini",
+-        Model:       modele + " (duo " + voixPodcastAnimateur + "+" + voixPodcastExpert + ")",
++        Model:       strings.Join(liste, ",") + " (duo multi-locuteurs " + voixPodcastAnimateur + "+" + voixPodcastExpert + ")",
+     }, nil
+ }
+ 
++// formerChunks — groupe les répliques en tronçons pour le
++// multi-locuteurs natif : chaque tronçon respecte tailleChunkDialogue
++// caractères ET maxRepliquesChunk répliques (le plafond de répliques
++// borne aussi la durée audio générée par requête). Le découpage se
++// fait TOUJOURS entre répliques, jamais au milieu — chaque tronçon
++// commence proprement par une prise de parole.
++func formerChunks(segments []segmentDialogue) [][]segmentDialogue {
++    chunks := make([][]segmentDialogue, 0, 4)
++    courant := make([]segmentDialogue, 0, maxRepliquesChunk)
++    taille := 0
++
++    for _, seg := range segments {
++        // +16 : marge pour l'étiquette « Aya : » / « Dr Brou : » et le
++        // séparateur de répliques du texte envoyé au modèle.
++        t := len(seg.Texte) + 16
++        if len(courant) > 0 && (taille+t > tailleChunkDialogue || len(courant) >= maxRepliquesChunk) {
++            chunks = append(chunks, courant)
++            courant = make([]segmentDialogue, 0, maxRepliquesChunk)
++            taille = 0
++        }
++        courant = append(courant, seg)
++        taille += t
++    }
++    if len(courant) > 0 {
++        chunks = append(chunks, courant)
++    }
++    return chunks
++}
++
++// texteDialogueChunk — texte du tronçon pour la requête
++// multi-locuteurs : les répliques sont étiquetées « Aya: » /
++// « Dr Brou: » (format documenté de Gemini TTS : nom COLON espace,
++// SANS espace avant les deux points — c'est ce qui permet au modèle
++// de lier chaque ligne au locuteur du speechConfig SANS LA LIRE à
++// voix haute). Les répliques sont séparées par une ligne vide :
++// délimiteurs visuels nets entre tours de parole.
++func texteDialogueChunk(chunk []segmentDialogue) string {
++    var b strings.Builder
++    for i, seg := range chunk {
++        if i > 0 {
++            b.WriteString("\n\n")
++        }
++        if seg.Locuteur == "animateur" {
++            b.WriteString("Aya: ")
++        } else {
++            b.WriteString("Dr Brou: ")
++        }
++        b.WriteString(seg.Texte)
++    }
++    return b.String()
++}
++
+ // regrouperSegments fusionne les répliques CONSÉCUTIVES d'un même
+ // locuteur en une seule prise de parole : moins d'appels API (quota),
+ // et un débit plus naturel (l'expert développe fluidement au lieu de
+@@ -216,9 +302,9 @@ func regrouperSegments(segments []segmentDialogue) []segmentDialogue {
+     return regroupes
+ }
+ 
+-// segmentAvecSemaphore — une réplique = un slot du sémaphore global (3) :
++// segmentAvecSemaphore — un tronçon = un slot du sémaphore global (3) :
+ // un podcast long ne monopolise JAMAIS un slot pendant des minutes, il
+-// attend son tour réplique par réplique comme les lecteurs de la
++// attend son tour tronçon par tronçon comme les lecteurs de la
+ // bibliothèque (équité entre générations asynchrones et lectures live).
+ func (s *Service) segmentAvecSemaphore(ctx context.Context, f func() (*Result, error)) (*Result, error) {
+     select {
+@@ -331,9 +417,9 @@ func parserDialogue(script string) []segmentDialogue {
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+ // concatWAV assemble des WAV Gemini (RIFF/WAVE PCM 16 bits mono, même
+-// fréquence) en un flux PCM unique, en insérant une RESPIRATION entre les
+-// répliques. Retourne (pcm, fréquence).
+-func concatWAV(wavs [][]byte) ([]byte, int, error) {
++// fréquence) en un flux PCM unique, en insérant une RESPIRATION de
++// pauseSec secondes entre chaque tronçon. Retourne (pcm, fréquence).
++func concatWAV(wavs [][]byte, pauseSec float64) ([]byte, int, error) {
+     if len(wavs) == 0 {
+         return nil, 0, fmt.Errorf("aucun segment WAV")
+     }
+@@ -352,9 +438,9 @@ func concatWAV(wavs [][]byte) ([]byte, int, error) {
+             return nil, 0, fmt.Errorf("fréquences hétérogènes (%d vs %d Hz) — refus de mélanger", rateRef, rate)
+         }
+         if i > 0 && rateRef > 0 {
+-            // Respiration inter-locuteurs : silenceInterlocuteur secondes
+-            // de silence PCM (16 bits mono → 2 octets par échantillon).
+-            n := int(float64(rateRef) * silenceInterlocuteur)
++            // Respiration inter-tronçons : pauseSec secondes de silence
++            // PCM (16 bits mono → 2 octets par échantillon).
++            n := int(float64(rateRef) * pauseSec)
+             sortie = append(sortie, make([]byte, n*2)...)
+         }
+         sortie = append(sortie, pcm...)
+diff --git a/backend/internal/tts/tts.go b/backend/internal/tts/tts.go
+index 178e3a5..7d4d5b6 100644
+--- a/backend/internal/tts/tts.go
++++ b/backend/internal/tts/tts.go
+@@ -466,27 +466,70 @@ func (s *Service) decouvrirModeleTTS(ctx context.Context, gem providerRow) strin
+     return meilleur
+ }
+ 
++// speechConfigMono — speechConfig mono-voix (lecture bibliothèque) :
++// une seule voix pré-construite Gemini.
++func speechConfigMono(voice string) map[string]any {
++    return map[string]any{
++        "voiceConfig": map[string]any{
++            "prebuiltVoiceConfig": map[string]any{
++                "voiceName": normaliserVoix(voice),
++            },
++        },
++    }
++}
++
++// speechConfigDuo — speechConfig MULTI-LOCUTEURS natif (SECT-TTS-6) :
++// la génération TTS Gemini sait jouer un DIALOGUE dans une seule
++// requête — chaque étiquette du texte (« Aya : … » / « Dr Brou : … »)
++// est rendue par la voix pré-construite associée ci-dessous. C'est la
++// voie officielle du podcast à deux voix distinctives : le modèle
++// gère les tours de parole, les respirations et le contraste des
++// interprètes, et UNE requête couvre plusieurs répliques (vs une
++// requête par réplique avant SECT-TTS-6).
++// Les noms de locuteurs (« Aya », « Dr Brou ») doivent correspondre
++// EXACTEMENT aux étiquettes du texte envoyé (texteDialogueChunk).
++func speechConfigDuo() map[string]any {
++    return map[string]any{
++        "multiSpeakerVoiceConfig": map[string]any{
++            "speakerVoiceConfigs": []any{
++                map[string]any{
++                    "speaker":     "Aya",
++                    "voiceConfig": map[string]any{"prebuiltVoiceConfig": map[string]any{"voiceName": normaliserVoix(voixPodcastAnimateur)}},
++                },
++                map[string]any{
++                    "speaker":     "Dr Brou",
++                    "voiceConfig": map[string]any{"prebuiltVoiceConfig": map[string]any{"voiceName": normaliserVoix(voixPodcastExpert)}},
++                },
++            },
++        },
++    }
++}
++
++// syntheseGemini — mono-voix (lecture bibliothèque) : consigne de
++// rythme + voix unique. Fin de chaîne partagée avec les podcasts.
+ func (s *Service) syntheseGemini(ctx context.Context, gem providerRow, text, voice string, vitesse float64) (*Result, error) {
++    return s.syntheseGeminiAvecConfig(ctx, gem, instructionVitesse(vitesse)+text, speechConfigMono(voice))
++}
++
++// syntheseGeminiAvecConfig — requête generateContent avec un
++// speechConfig fourni (mono OU multi-locuteurs) et la file de secours
++// inter-modèles. text doit être le texte FINAL (consignes de jeu
++// déjà préfixées par l'appelant).
++func (s *Service) syntheseGeminiAvecConfig(ctx context.Context, gem providerRow, text string, speechConfig map[string]any) (*Result, error) {
+     modele := s.decouvrirModeleTTS(ctx, gem)
+ 
+-    // Corps : consigne d'interprétation (rythme) + texte à lire.
++    // Corps : texte à lire (consignes incluses) + speechConfig.
+     payload := map[string]any{
+         "contents": []any{
+             map[string]any{
+                 "parts": []any{
+-                    map[string]any{"text": instructionVitesse(vitesse) + text},
++                    map[string]any{"text": text},
+                 },
+             },
+         },
+         "generationConfig": map[string]any{
+             "responseModalities": []string{"AUDIO"},
+-            "speechConfig": map[string]any{
+-                "voiceConfig": map[string]any{
+-                    "prebuiltVoiceConfig": map[string]any{
+-                        "voiceName": normaliserVoix(voice),
+-                    },
+-                },
+-            },
++            "speechConfig":       speechConfig,
+         },
+     }
+     body, err := json.Marshal(payload)
+@@ -523,12 +566,16 @@ func (s *Service) syntheseGemini(ctx context.Context, gem providerRow, text, voi
+         }
+         raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+         _ = resp.Body.Close()
+-        if resp.StatusCode == 404 || resp.StatusCode == 429 {
++        if resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 429 {
++            // 400 : le modèle refuse la requête (preview aux
++            // contraintes propres — ex. multi-locuteurs non
++            // supporté par une version ancienne) → suivant.
+             // 404 : modèle renommé/absent → suivant. 429 : quota du
+             // palier gratuit ÉPUISÉ POUR CE MODÈLE → suivant AUSSI : les
+             // limites sont PAR MODÈLE et par jour (mesuré : 10/jour sur
+             // gemini-3.8-flash-tts), donc la file de candidats multiplie
+             // la capacité quotidienne gratuite (5 modèles ≈ 5×10 req/j).
++            // Un 400 ne consomme pas de quota : essayer la file est gratuit.
+             dernierErr = &httpError{status: resp.StatusCode, body: strings.TrimSpace(string(raw[:min(len(raw), 300)]))}
+             continue
+         }
