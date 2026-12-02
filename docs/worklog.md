@@ -8818,12 +8818,37 @@ au complet). Aucune migration (aucune colonne nouvelle), aucun
 changement frontend (le duo et le casting Aya/Dr Brou sont déjà
 affichés depuis SECT-TTS-5), aucun nouveau secret.
 
-### 6. Dettes et suites possibles
+### 6. Vérification E2E en production (workflow temporaire tts6-verify)
 
-- Vérification E2E en production à faire après déploiement (POST
-  /audio puis logs Render : provider=gemini, model=« … (duo
-  multi-voix puck+charon) », ~5-7 blocs) — si Google venait à
-  rejeter la multi-locuteurs sur toute la file, le repli réplique
-  par réplique prend le relais automatiquement (mémo instance).
+Run 46795363166 (supprimé après exploitation) — JWT ENSEIGNANT,
+document réel (CSS/web) :
+- POST 202 ; anti-spam 409 ; 401 sans cookie ; polling 17×12 s →
+  PRET en ~3 min 20 s ;
+- script 8 400 chars, 14 répliques Aya + 13 Dr Brou ; « Révision
+  Express » ✓ ; « épisode numéro 1 » annoncé = attendu ✓ ; phrase
+  signature ✓ ; Quiz Éclair ✓ ;
+- audio 20 905 852 octets WAV RIFF — **24 000 Hz : Gemini studio**
+  (MeloTTS serait 44 100 Hz) — durée 435 s (7 min 15 s) — et 20,9 Mo
+  contre 34,7 Mo pour l'épisode MeloTTS de SECT-TTS-5 (44,1 kHz) ;
+- **LA preuve (log worker)** : `Audio podcast completed successfully …
+  provider="gemini" model="gemini-2.5-flash-preview-tts (duo
+  multi-voix puck+charon)"` — le chemin multi-locuteurs en blocs a
+  servi l'épisode complet avec les DEUX voix studio distinctes ;
+- chemin emprunté intégralement : Voxtral premium (opt-in configuré
+  par l'exploitant) tenté ~3 min (ref_audios) puis échoué → bascule
+  0 coût → duo multi-voix ~7 blocs en < 1 min — le gouvernage
+  premium-d'abord / 0-coût-ensuite fonctionne comme conçu ;
+- DELETE 200, 0 ligne restante ✓.
+
+CI/CD : Backend CI ✓ (b53fcd57), Deploy OCI ✓ (image en prod,
+vérifiée par le E2E ci-dessus). Frontend/Vercel non concernés
+(aucun changement frontend).
+
+### 7. Dettes et suites possibles
+
 - budgetBlocPodcast=1200 runes (~60-75 s) : paramètre conservateur,
-  ajustable si les E2E montrent qu'on peut monter sans troncature.
+  ajustable si besoin (l'E2E n'a montré aucune troncature).
+- Si Google venait à rejeter la multi-locuteurs sur toute la file,
+  le repli réplique par réplique prend le relais automatiquement
+  (mémo instance) — non observé à ce jour (2.5-flash-preview-tts
+  l'accepte).
