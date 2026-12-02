@@ -8717,3 +8717,113 @@ Vercel ✓ (preuve de chunk).
 - 34,7 Mo WAV pour 6 min 33 s en MeloTTS (44,1 kHz) — lourd pour
   les connexions mobiles ; un transcodage MP3 nécessiterait un
   encodeur (cgo) — hors périmètre Go pur.
+
+---
+
+## SECT-TTS-6 — Podcasts : le duo studio en DEUX voix distinctes tient dans le quota (30 octobre 2026)
+
+**Demande de l'exploitant** : la synthèse vocale du podcast doit
+utiliser deux voix distinctes — or l'épisode diffusé en production
+utilise une voix robotique : il n'applique pas les voix humaines
+déjà implémentées dans le système.
+
+### 1. Diagnostic — pourquoi l'épisode tombait en MeloTTS mono-voix
+
+La vérification E2E SECT-TTS-5 (run 40968406068) avait déjà établi
+le mécanisme : 16/27 répliques synthétisées avec succès sur le duo
+Gemini, puis 429 — la file inter-modèles épuisée, l'épisode ENTIER
+bascule en MeloTTS voix unique (34,7 Mo WAV). Trois causes racines :
+
+1. **Arithmétique du quota** : une requête PAR RÉPLIQUE = ~27
+   requêtes/épisode, pour un palier gratuit de 10 req/jour et PAR
+   MODÈLE (~50/jour sur 5 modèles, PARTAGÉ avec la lecture
+   bibliothèque). Le duo ne survit qu'à ~1 épisode/jour ; dès le
+   deuxième, l'auditeur entend la voix machine — le symptôme exact
+   rapporté.
+2. **Bug de cooldown** : marquerEchec testait le type par ASSERTION
+   DIRECTE (`err.(*httpError)`) ; or podcastGemini enrobe ses erreurs
+   (`fmt.Errorf %w`) — un 429 enrobé devenait une erreur générique →
+   10 minutes de cooldown au lieu de 3, pénalisant AUSSI la lecture
+   bibliothèque après chaque épisode quota-épuisé.
+3. **Travail perdu ×2** : (a) les répliques déjà synthétisées d'un
+   épisode interrompu étaient jetées (pas de cache sur la chaîne
+   podcast) ; (b) un job réinjecté après redémarrage
+   (RecoverInterruptedAudioJobs) RÉGÉNÉRAIT le script LLM — nouveau
+   texte, cache inutilisable, quota chat re-consommé.
+
+### 2. Le levier : multi-locuteurs Gemini en BLOCS (podcast.go)
+
+L'API TTS Gemini sait interpréter un DIALOGUE ENTIER en une requête
+avec des voix distinctes par locuteur (`speechConfig.
+multiSpeakerVoiceConfig.speakerVoiceConfigs`). Nouvelle chaîne :
+
+1. **DUO MULTI-VOIX EN BLOCS (primaire)** — le dialogue (regroupé)
+   est découpé en blocs d'~1200 runes (decouperEnBlocs : jamais une
+   réplique coupée ; après regroupement, toute frontière de bloc est
+   un changement de locuteur → la respiration de 350 ms inter-blocs
+   est naturelle) ; chaque bloc part en UNE requête
+   (syntheseGeminiMulti) avec « Aya » → Puck et « Dr Brou » → Charon
+   (noms du prompt = speaker des configs, deux-points anglais),
+   dirigée par UNE consigne d'émission (consigneEmission : animatrice
+   vive / expert posé — même mécanisme éprouvé qu'instructionVitesse).
+   **~5-7 requêtes par épisode au lieu de ~27 → ~7 épisodes/jour en
+   deux voix studio au lieu de ~1.**
+2. **DUO RÉPLIQUE PAR RÉPLIQUE (repli)** — si toute la file de
+   modèles rejette la multi-locuteurs (HTTP 400 sur chaque candidat :
+   le 400 passe AUSSI au candidat suivant, un modèle plus ancien peut
+   l'accepter) : errMultiVoixNonSupportee → mémo instance
+   (multiVoixRefusee, via geminiMu) → les épisodes suivants vont
+   directs à l'ancien chemin SECT-TTS-5 (consignes de jeu par
+   personnage), éprouvé en production.
+3. **MeloTTS voix unique (dernier secours)** — inchangé.
+
+Gouvernage d'erreurs de la file multi-voix (syntheseGeminiMulti) :
+404 (modèle absent) et 429 (quota du modèle) → candidat suivant
+(quotas PAR MODÈLE, SECT-TTS-4) ; 400 → candidat suivant ; file
+épuisée : un 429 vu quelque part reste L'ERREUR PRIORITAIRE
+(cooldown court, et SynthesePodcast bascule DIRECT en MeloTTS —
+inutile de mitrailler la couche réplique par réplique qui partagerait
+le même quota épuisé) ; sinon 400 partout → errMultiVoixNonSupportee
+(repli réplique par réplique).
+
+### 3. Cache disque par BLOC + reprise des jobs réinjectés
+
+- **cleCachePodcast** (SHA-256 préfixé « podcast-duo », duo vocal et
+  prompt complet dans la clé — jamais de collision avec les lectures
+  mono-voix) : chaque bloc réussi est caché via le mécanisme
+  SECT-TTS-4 (écriture atomique, éviction 512 Mo) ; un épisode
+  interrompu au bloc 4/7 ne perd plus les 3 blocs payés.
+- **scriptExistant (audio_worker.go)** : un job réinjecté (ligne
+  DocumentAudio EN_COURS avec script déjà persisté) RÉUTILISE son
+  script — ni LLM re-consommé, ni texte changé : les blocs en cache
+  ressurgissent et l'épisode reprend exactement là où il s'était
+  arrêté. Nouvelle génération = script vide → prompt SECT-TTS-5
+  inchangé.
+- regrouperSegments remonté dans SynthesePodcast (une seule fois,
+  partagé par les deux voies duo) ; sémaphore global acquis requête
+  par requête (bloc ou réplique) — l'équité avec les lectures live
+  est conservée.
+
+### 4. Correction du bug de cooldown (tts.go)
+
+marquerEchec utilise désormais **errors.As** : un 429 enrobé par
+fmt.Errorf %w (bloc/réplique) reste un 429 → 3 minutes de cooldown
+au lieu de 10. La lecture bibliothèque reprend la perle Gemini 3×
+plus vite après un épisode qui a épuisé le quota.
+
+### 5. Gates
+
+gofmt 0 diff, go build ✓, go vet ✓ (paquets tts + worker, puis ./...
+au complet). Aucune migration (aucune colonne nouvelle), aucun
+changement frontend (le duo et le casting Aya/Dr Brou sont déjà
+affichés depuis SECT-TTS-5), aucun nouveau secret.
+
+### 6. Dettes et suites possibles
+
+- Vérification E2E en production à faire après déploiement (POST
+  /audio puis logs Render : provider=gemini, model=« … (duo
+  multi-voix puck+charon) », ~5-7 blocs) — si Google venait à
+  rejeter la multi-locuteurs sur toute la file, le repli réplique
+  par réplique prend le relais automatiquement (mémo instance).
+- budgetBlocPodcast=1200 runes (~60-75 s) : paramètre conservateur,
+  ajustable si les E2E montrent qu'on peut monter sans troncature.

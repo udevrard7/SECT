@@ -67,6 +67,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -174,6 +175,12 @@ type Service struct {
 
 	geminiMu        sync.Mutex
 	geminiModelMemo string // modèle découvert (durée de vie de l'instance)
+
+	// SECT-TTS-6 : mémo instance — la configuration multi-locuteurs
+	// a été rejetée (HTTP 400) par TOUS les modèles de la file TTS →
+	// les épisodes suivants vont directement au duo réplique par
+	// réplique (sans re-tenter 5 requêtes multi-voix vouées à l'échec).
+	multiVoixRefusee bool
 
 	synthMu chan struct{} // sémaphore : 3 synthèses concurrentes max
 
@@ -322,8 +329,12 @@ func (s *Service) enCooldown(provider string) bool {
 func (s *Service) marquerEchec(provider string, err error) {
 	d := 10 * time.Minute
 	// 429 (quota/rate gratuit momentané) → cooldown court : la perle
-	// reprend la main vite.
-	if he, ok := err.(*httpError); ok && he.status == 429 {
+	// reprend la main vite. errors.As et PAS une assertion directe :
+	// les erreurs des chaînes podcast sont ENROBÉES (fmt.Errorf %w
+	// par bloc/réplique) — un 429 enrobé doit rester un 429 (SECT-TTS-6,
+	// sinon un quota épuisé infligeait 10 min de cooldown au lieu de 3).
+	var he *httpError
+	if errors.As(err, &he) && he.status == 429 {
 		d = 3 * time.Minute
 	}
 	s.mu.Lock()

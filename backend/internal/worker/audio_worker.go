@@ -10,15 +10,19 @@
 //
 // Le worker (goroutine) consomme la queue en arrière-plan :
 //  1. Lit le document (contenu texte + titre depuis la DB)
-//  2. Construit le prompt « résumé d'exception » (dialogue
-//     Présentateur ↔ Expert, structure pédagogique complète — SECT-TTS-3)
-//  3. Appelle l'IA via aiService.ChatCompletion (failover multi-provider)
-//  4. UpdateDocumentAudioScript(audioID, script)
-//  5. Synthèse TTS (SECT-TTS-3) :
+//  2. Script de l'épisode : un job RÉINJECTÉ (redémarrage Render —
+//     RecoverInterruptedAudioJobs) RÉUTILISE le script déjà persisté sur
+//     la ligne DocumentAudio (SECT-TTS-6 : ni LLM ni, grâce au cache de
+//     blocs TTS, les synthèses déjà réussies à re-payer) ; sinon
+//     construit le prompt « émission de radio » (buildPodcastPrompt) et
+//     appelle l'IA via aiService.ChatCompletion (failover)
+//  3. UpdateDocumentAudioScript(audioID, script)
+//  4. Synthèse TTS (SECT-TTS-6) :
 //     a. VOXTRAL PREMIUM si opt-in explicite (extraConfig useForPodcasts
 //     ou ref_audio configurés) — payant au caractère, clonage de voix ;
-//     b. sinon CHAÎNE 0 COÛT multi-voix (tts.SynthesePodcast :
-//     Gemini duo studio → MeloTTS, Edge retiré SECT-TTS-4) ;
+//     b. sinon CHAÎNE 0 COÛT multi-voix (tts.SynthesePodcast : Gemini
+//     duo MULTI-VOIX EN BLOCS ~5-7 req/épisode → duo réplique par
+//     réplique → MeloTTS voix unique ; Edge retiré SECT-TTS-4) ;
 //     c. succès : upload sur R2 (WAV ou MP3 selon le fournisseur),
 //     durationSec ESTIMÉ depuis les octets, status PRET ;
 //     d. échec total : PRET avec script seul (dégradation gracieuse —
@@ -134,56 +138,69 @@ func (w *AudioGenerationWorker) processJob(ctx context.Context, job AudioGenerat
 		docContent = docContent[:12_000] + "\n... [contenu tronqué]"
 	}
 
-	// 3. Construire le prompt podcast (SECT-TTS-5 : émission de radio
-	// « Révision Express » — l'épisode numéro N de CET utilisateur sur
-	// CE document est annoncé à l'antenne ; la ligne EN_COURS du job
-	// compte déjà dans le décompte).
-	episode := w.compterEpisodes(ctx, job.DocumentID, job.UserID)
-	messages := w.buildPodcastPrompt(docContent, docTitre, episode)
-
-	// 4. Convert worker.ChatMessage → ai.ChatMessage and call AI with failover
-	aiMessages := make([]ai.ChatMessage, len(messages))
-	for i, m := range messages {
-		aiMessages[i] = ai.ChatMessage{Role: m.Role, Content: m.Content}
-	}
-	result, err := w.aiService.ChatCompletion(ctx, aiMessages)
-	if err != nil {
-		w.logger.Error("AI podcast script generation failed (all providers exhausted)",
-			"error", err,
-			"documentId", job.DocumentID,
-		)
-		errMsg := fmt.Sprintf("échec IA: %v", err)
-		_ = w.updateStatus(ctx, job.AudioID, "ERREUR", nil, &errMsg, nil)
-		return
-	}
-	script := result.Content
-
-	if strings.TrimSpace(script) == "" {
-		w.logger.Warn("AI returned empty podcast script", "documentId", job.DocumentID)
-		errMsg := "script généré vide"
-		_ = w.updateStatus(ctx, job.AudioID, "ERREUR", nil, &errMsg, nil)
-		return
-	}
-
-	w.logger.Info("Podcast script generated",
-		"audioId", job.AudioID,
-		"documentId", job.DocumentID,
-		"scriptLength", len(script),
-		"model", result.Model,
-	)
-
-	// 5. Sauvegarder le script dans la ligne DocumentAudio.
-	if err := w.updateScript(ctx, job.AudioID, script); err != nil {
-		w.logger.Error("Failed to save podcast script",
-			"error", err,
+	// 3. Script de l'épisode. Un job RÉINJECTÉ (redémarrage Render :
+	// RecoverInterruptedAudioJobs) conserve déjà son script sur la ligne
+	// DocumentAudio — le réutiliser ne re-paie ni le LLM ni, grâce au
+	// cache de blocs (SECT-TTS-6), les synthèses déjà réussies : l'épisode
+	// reprend là où il s'était arrêté.
+	script := w.scriptExistant(ctx, job.AudioID)
+	if strings.TrimSpace(script) != "" {
+		w.logger.Info("Podcast script réutilisé (job réinjecté)",
 			"audioId", job.AudioID,
+			"scriptLength", len(script),
 		)
-		errMsg := fmt.Sprintf("échec sauvegarde script: %v", err)
-		_ = w.updateStatus(ctx, job.AudioID, "ERREUR", nil, &errMsg, nil)
-		return
+	} else {
+		// 3b. Construire le prompt podcast (SECT-TTS-5 : émission de radio
+		// « Révision Express » — l'épisode numéro N de CET utilisateur sur
+		// CE document est annoncé à l'antenne ; la ligne EN_COURS du job
+		// compte déjà dans le décompte).
+		episode := w.compterEpisodes(ctx, job.DocumentID, job.UserID)
+		messages := w.buildPodcastPrompt(docContent, docTitre, episode)
+
+		// 4. Convert worker.ChatMessage → ai.ChatMessage and call AI with failover
+		aiMessages := make([]ai.ChatMessage, len(messages))
+		for i, m := range messages {
+			aiMessages[i] = ai.ChatMessage{Role: m.Role, Content: m.Content}
+		}
+		result, err := w.aiService.ChatCompletion(ctx, aiMessages)
+		if err != nil {
+			w.logger.Error("AI podcast script generation failed (all providers exhausted)",
+				"error", err,
+				"documentId", job.DocumentID,
+			)
+			errMsg := fmt.Sprintf("échec IA: %v", err)
+			_ = w.updateStatus(ctx, job.AudioID, "ERREUR", nil, &errMsg, nil)
+			return
+		}
+		script = result.Content
+
+		if strings.TrimSpace(script) == "" {
+			w.logger.Warn("AI returned empty podcast script", "documentId", job.DocumentID)
+			errMsg := "script généré vide"
+			_ = w.updateStatus(ctx, job.AudioID, "ERREUR", nil, &errMsg, nil)
+			return
+		}
+
+		w.logger.Info("Podcast script generated",
+			"audioId", job.AudioID,
+			"documentId", job.DocumentID,
+			"scriptLength", len(script),
+			"model", result.Model,
+		)
+
+		// 5. Sauvegarder le script dans la ligne DocumentAudio.
+		if err := w.updateScript(ctx, job.AudioID, script); err != nil {
+			w.logger.Error("Failed to save podcast script",
+				"error", err,
+				"audioId", job.AudioID,
+			)
+			errMsg := fmt.Sprintf("échec sauvegarde script: %v", err)
+			_ = w.updateStatus(ctx, job.AudioID, "ERREUR", nil, &errMsg, nil)
+			return
+		}
 	}
 
-	// 6. Synthèse TTS (SECT-TTS-3). Voxtral premium (opt-in) PUIS chaîne
+	// 6. Synthèse TTS (SECT-TTS-3/6). Voxtral premium (opt-in) PUIS chaîne
 	// 0 coût — jamais l'inverse : sans configuration explicite, un podcast
 	// ne coûte RIEN (posture SECT-TTS-1 : garantit le 0 coût).
 	if w.ttsService == nil {
@@ -232,7 +249,7 @@ func (w *AudioGenerationWorker) processJob(ctx context.Context, job AudioGenerat
 		ext, ct = ".wav", "audio/wav"
 	}
 	r2Key := fmt.Sprintf("audio/%s%s", job.AudioID, ext)
-	_, err = w.storage.Upload(ctx, domain.StorageObject{
+	_, err := w.storage.Upload(ctx, domain.StorageObject{
 		Key:           r2Key,
 		Content:       synth.Audio,
 		ContentType:   ct,
@@ -308,6 +325,31 @@ func (w *AudioGenerationWorker) compterEpisodes(ctx context.Context, documentID,
 		return 1
 	}
 	return n
+}
+
+// scriptExistant — script déjà persisté sur une ligne DocumentAudio : un
+// job réinjecté (redémarrage Render — RecoverInterruptedAudioJobs)
+// conserve son script si updateScript a tourné avant l'interruption.
+// Vide si absent. Claims system-worker pour RLS (SECT-TTS-6 : réutiliser
+// le script ne re-paie ni le LLM ni, grâce au cache de blocs, les
+// synthèses déjà réussies).
+func (w *AudioGenerationWorker) scriptExistant(ctx context.Context, audioID string) string {
+	tx, err := w.dbPool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, _ = tx.Exec(ctx, "SELECT set_config('app.claims.user_id', 'system-worker', true), set_config('app.claims.role', 'ADMIN', true)")
+
+	var script *string
+	err = tx.QueryRow(ctx, `
+                SELECT "script" FROM "DocumentAudio" WHERE "id" = $1
+        `, audioID).Scan(&script)
+	if err != nil || script == nil {
+		return ""
+	}
+	return *script
 }
 
 // getDocumentContent lit le contenu textuel + le nom de fichier d'un
