@@ -8720,7 +8720,7 @@ Vercel ✓ (preuve de chunk).
 
 ---
 
-## SECT-TTS-6 — Podcasts : le duo studio en DEUX voix distinctes tient dans le quota (30 octobre 2026)
+## SECT-TTS-6 — Podcasts : le duo studio en DEUX voix distinctes tient dans le quota (1er décembre 2026)
 
 **Demande de l'exploitant** : la synthèse vocale du podcast doit
 utiliser deux voix distinctes — or l'épisode diffusé en production
