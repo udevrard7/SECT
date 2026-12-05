@@ -10,6 +10,10 @@
 #   OCI_SSH_USER  — utilisateur SSH (ex. ubuntu ou opc)
 #   OCI_SSH_KEY   — clé privée OpenSSH autorisée sur la VM
 #
+# Secret OPTIONNEL : GENIUSPAY_WEBHOOK_SECRET (whsec_live_… du tableau de bord
+# GeniusPay) — seed-once dans /opt/sect/.env au premier deploy où il est posé.
+# Absent = webhook 503 fail-closed (voulu tant que Wave n'est pas activé).
+#
 # Tant que ces secrets ne sont pas posés, le job deploy est SKIPPÉ
 # (le build reste vert — la porte `gate` ci-dessous).
 #
@@ -134,7 +138,7 @@ jobs:
           script_stop: true
           # SECT-INFRA-MONITOR-1 : la clé Neon passe par envs (jamais
           # interpolée dans le corps du script — pattern secrets).
-          envs: NEON_API_KEY_SECRET
+          envs: NEON_API_KEY_SECRET, GENIUSPAY_WEBHOOK_SECRET_VALUE
           script: |
             set -euo pipefail
             cd /opt/sect
@@ -155,6 +159,37 @@ jobs:
             # côté console, jamais un seed vide qui verrouillerait la valeur).
             if [ -n "${NEON_API_KEY_SECRET:-}" ] && ! grep -q '^NEON_API_KEY=' .env; then
               printf '# SECT-INFRA-MONITOR-1 : monitoring infra (control plane — ne réveille pas le compute)\nNEON_API_KEY=%s\nNEON_PROJECT_ID=autumn-rain-10233998\n' "$NEON_API_KEY_SECRET" >> .env
+            fi
+            # SECT-AUDIT-2026-12 (correctif env VM) : CORS_ORIGINS — retrait des
+            # previews Vercel https://sect-app-git-*.vercel.app. Le wildcard
+            # sect-app-git-* autorisait N'IMPORTE QUELLE preview Vercel à porter
+            # des credentials vers l'API prod. Idempotent : no-op si déjà propre.
+            # Liste vide après nettoyage → défaut documenté (.env.example).
+            if grep -q '^CORS_ORIGINS=' .env; then
+              _cors_now="$(grep '^CORS_ORIGINS=' .env | tail -n1 | cut -d= -f2-)"
+              _cors_new=""
+              IFS=',' read -ra _cors_parts <<< "$_cors_now"
+              for _o in "${_cors_parts[@]}"; do
+                _o="$(printf '%s' "$_o" | tr -d '[:space:]')"
+                [ -z "$_o" ] && continue
+                case "$_o" in *sect-app-git-*) continue ;; esac
+                _cors_new="${_cors_new:+${_cors_new},}${_o}"
+              done
+              [ -z "$_cors_new" ] && _cors_new="https://sect-app.vercel.app,https://sect.ftci.fr"
+              if [ "$_cors_now" != "$_cors_new" ]; then
+                sed -i "s|^CORS_ORIGINS=.*|CORS_ORIGINS=${_cors_new}|" .env
+                echo "CORS_ORIGINS assainie : origins preview sect-app-git-* retirés → ${_cors_new}"
+              else
+                echo "CORS_ORIGINS déjà propre (aucun origin preview)"
+              fi
+            fi
+            # SECT-AUDIT-2026-12 : secret HMAC des webhooks GeniusPay
+            # (whsec_live_… fourni par le tableau de bord GeniusPay). SEED-ONCE
+            # et UNIQUEMENT si le secret GitHub est posé non vide — absent =
+            # webhook 503 fail-closed (volontaire tant que Wave n'est pas activé).
+            if [ -n "${GENIUSPAY_WEBHOOK_SECRET_VALUE:-}" ] && ! grep -q '^GENIUSPAY_WEBHOOK_SECRET=' .env; then
+              printf '\n# GeniusPay : signature HMAC des webhooks (SECT-AUDIT-2026-12)\nGENIUSPAY_WEBHOOK_SECRET=%s\n' "$GENIUSPAY_WEBHOOK_SECRET_VALUE" >> .env
+              echo "GENIUSPAY_WEBHOOK_SECRET posé (seed-once)"
             fi
             # SECT-INFRA-MONITOR-1 : staging backup lisible par l'utilisateur
             # du conteneur (sect — non root). Uniquement timestamps + markers
@@ -178,6 +213,7 @@ jobs:
             exit 1
         env:
           NEON_API_KEY_SECRET: ${{ secrets.NEON_API_KEY }}
+          GENIUSPAY_WEBHOOK_SECRET_VALUE: ${{ secrets.GENIUSPAY_WEBHOOK_SECRET }}
 
       - name: Smoke test public (/health)
         run: |

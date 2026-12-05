@@ -9079,3 +9079,63 @@ déploiement Vercel.
 la VM** (retirer https://sect-app-git-*.vercel.app du env_file
 docker-compose, puis docker compose up -d) — inaccessible depuis cet
 environnement.
+
+## SECT-AUDIT-2026-12/SUITE-1 — Correctif env VM OCI appliqué via CI : CORS_ORIGINS assainie + seed webhook GeniusPay (2 décembre 2026)
+
+### 1. Demande
+
+Appliquer le point d'attention laissé ouvert par l'audit (§7 du worklog
+précédent) : sur la VM OCI Marseille, retirer `https://sect-app-git-*.vercel.app`
+de `CORS_ORIGINS` dans `/opt/sect/.env` (env_file du docker-compose) puis
+`docker compose up -d` — la VM étant inaccessible depuis l'environnement de
+travail. Idéalement, poser aussi `GENIUSPAY_WEBHOOK_SECRET` avant l'activation
+des paiements Wave.
+
+### 2. Approche : le correctif passe par la CI (durable, pas un one-shot manuel)
+
+La VM n'est pas joignable directement, mais `deploy-oci.yml` dispose d'un
+accès SSH (secrets `OCI_SSH_*` présents) et modifie déjà `/opt/sect/.env` à
+chaque déploiement (`API_IMAGE` par digest, seed-once `WORKER_DAY_MIN_INTERVAL`
+et `NEON_API_KEY`). Le correctif est donc intégré AU workflow lui-même :
+
+- **Assainissement `CORS_ORIGINS` (idempotent, à chaque deploy)** : parsing de
+  la liste comma-séparée, retrait de tout origin contenant `sect-app-git-`
+  (le wildcard autorisait n'importe quelle preview Vercel à porter des
+  credentials vers l'API prod), trim des espaces ; liste vide après nettoyage
+  → fallback sur la valeur documentée `https://sect-app.vercel.app,https://sect.ftci.fr`.
+  No-op strict si déjà propre (jamais d'écrasement d'une valeur saine).
+- **Seed-once `GENIUSPAY_WEBHOOK_SECRET`** : le secret GitHub du même nom est
+  transféré par `envs` (jamais interpolé dans le script — pattern secrets) et
+  écrit dans le `.env` VM uniquement s'il est posé non vide ET absent du `.env`.
+  Secret absent = aucun effet → webhook 503 fail-closed (volontaire tant que
+  Wave n'est pas activé). La valeur (`whsec_live_…`) est FOURNIE par le tableau
+  de bord GeniusPay — elle ne peut pas être inventée côté app.
+- Faux positif écarté en chemin : `branches: [main]` du workflow (le rendu
+  terminal mangeait le `[m` en séquence d'échappement — vérifié par `od -c`).
+
+### 3. Validation locale avant push
+
+- YAML du workflow : `yaml.safe_load` OK.
+- Logique bash testée avec `set -euo pipefail` sur : la valeur réelle de la VM
+  (issue de l'audit : app + wildcard + sect.ftci.fr) → `https://sect-app.vercel.app,https://sect.ftci.fr` ;
+  2e passage → no-op ; wildcard seul → fallback documenté ; origins avec
+  espaces → trim + retrait ; seed webhook : absent → no-op, posé → seed,
+  2e passage → seed-once respecté (pas de ré-écriture).
+- `.env.example` mis à jour : interdiction du wildcard preview + auto-assainissement
+  CI documenté, seed webhook documenté.
+
+### 4. Déploiement et vérification
+
+Push sur `main` → le workflow `deploy-oci.yml` se déclenche (paths :
+`.github/workflows/deploy-oci.yml` + `deploy/oci/**`) → build multi-arch →
+SSH : sync compose, assainissement CORS, seed webhook (no-op, secret non
+posé), `docker compose pull && up -d`, healthcheck. Vérification E2E
+``/health`` + comportement CORS (Origin sect.ftci.fr → ACAO ; preview
+sect-app-git-* → rejet) détaillée ci-dessous après exécution.
+
+### 5. Action exploitant restante ( hors de portée de cet environnement )
+
+- Poser le secret GitHub `GENIUSPAY_WEBHOOK_SECRET` (valeur whsec_live_…
+  du tableau de bord GeniusPay) AVANT l'activation réelle des paiements Wave :
+  le prochain deploy-oci le propagera automatiquement sur la VM. Le mettre
+  aussi sur Render (dashboard → sect-api → Environment) pour le standby.
