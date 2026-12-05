@@ -9139,3 +9139,27 @@ sect-app-git-* → rejet) détaillée ci-dessous après exécution.
   du tableau de bord GeniusPay) AVANT l'activation réelle des paiements Wave :
   le prochain deploy-oci le propagera automatiquement sur la VM. Le mettre
   aussi sur Render (dashboard → sect-api → Environment) pour le standby.
+
+### 6. Vérification production (2 décembre, post-run 47506507521 — SUCCESS)
+
+- Run `deploy-oci` : gate OK → build multi-arch OK → deploy OK (14 s).
+  Log SSH ligne 427 : `CORS_ORIGINS assainie : origins preview sect-app-git-*
+  retirés → https://sect-app.vercel.app,https://sect.ftci.fr` — le wildcard
+  était bien présent sur la VM, il a été retiré puis le conteneur recréé
+  (`Container sect-api Recreated → Started → OK — api healthy`).
+- Aucune ligne « GENIUSPAY_WEBHOOK_SECRET posé » = secret GitHub absent →
+  no-op (attendu).
+- E2E `api.sect.ftci.fr` :
+  - `/health` → `{"status":"ok","version":"0.2.0"}` ;
+  - OPTIONS `Origin: https://sect.ftci.fr` → **ACAO renvoyé** ;
+  - OPTIONS `Origin: https://sect-app.vercel.app` → **ACAO renvoyé** ;
+  - OPTIONS `Origin: https://sect-app-git-main-*.vercel.app` → **aucun ACAO**
+    (preview rejetée — LE correctif est actif) ;
+  - OPTIONS `Origin: https://evil-example.com` → aucun ACAO ;
+  - POST `/api/webhooks/geniuspay` → **503 `webhook non configuré`**
+    (fail-closed préservé).
+
+**Statut : point d'attention OCI de l'audit FERMÉ.** Reste uniquement l'action
+exploitant : poser le secret GitHub `GENIUSPAY_WEBHOOK_SECRET` (whsec_live_…
+du dashboard GeniusPay) avant d'activer Wave — le prochain deploy-oci le
+propagera sur la VM automatiquement (+ le poser sur Render pour le standby).
