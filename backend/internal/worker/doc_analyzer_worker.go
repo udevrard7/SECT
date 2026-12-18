@@ -3,15 +3,18 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/udevrard7/sect/backend/internal/ai"
+	"github.com/udevrard7/sect/backend/internal/db"
 	"github.com/udevrard7/sect/backend/internal/domain"
 )
 
@@ -565,4 +568,136 @@ func (w *DocumentAnalyzerWorker) RecoverInterruptedAnalyses(ctx context.Context)
 	} else {
 		w.logger.Info("No interrupted document analyses to recover")
 	}
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// SECT-RUST-WORKER-2 — consommation de la file 'document.analyze' (jobs)
+// ──────────────────────────────────────────────────────────────────────────
+//
+// Jobs enfilés par le worker Rust APRÈS 'document.extract' (extraction du
+// texte : pdftotext/qpdf/OOXML — le CALCUL est côté Rust, ADR-0014 §5).
+// L'analyse IA elle-même reste GO : les providers (AIProviderConfig), le
+// failover et les cooldowns vivent dans l'AIService — audit
+// SECT-RUST-WORKER-2 : IO-bound, prescription « Go garde les connexions ».
+//
+// Même pattern de claim que le worker Rust (FOR UPDATE SKIP LOCKED, cf.
+// worker-rs/src/db.rs claim_next) : un seul consommateur par type de job.
+// Le job est marqué 'done' après processAnalysisJob — les échecs IA sont
+// portés par le DOCUMENT (statut ERREUR, erreurAnalyse actionnable), même
+// sémantique que la file channel historique : pas de replay IA en boucle.
+//
+// Toujours actif (même USE_RUST_WORKER=false) : draine les jobs résiduels
+// après un retour arrière. Adaptive ticker 30 s (plancher nocturne 15 min —
+// ADR-0013 §11.4 : le pickup nocturne s'aligne sur la grille des autres
+// workers).
+
+// analysisQueueJob — un job 'document.analyze' claimé.
+type analysisQueueJob struct {
+	id         string
+	documentID string
+	force      bool
+}
+
+// StartJobsConsumer lance la consommation de la file 'document.analyze'
+// (goroutine non bloquante — complément de la file channel existante).
+func (w *DocumentAnalyzerWorker) StartJobsConsumer(ctx context.Context) {
+	w.logger.Info("Document Analyzer jobs consumer started (document.analyze, tick 30s adaptatif)")
+
+	go func() {
+		ticker := newAdaptiveTicker("doc-analyze-jobs", 30*time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				w.logger.Info("Document Analyzer jobs consumer stopping...")
+				return
+			case <-ticker.C:
+				w.drainAnalysisJobs(ctx)
+			}
+		}
+	}()
+}
+
+// drainAnalysisJobs vide la file en rafale (tant qu'il y a du travail).
+func (w *DocumentAnalyzerWorker) drainAnalysisJobs(ctx context.Context) {
+	for {
+		job, err := w.claimAnalysisJob(ctx)
+		if err != nil {
+			w.logger.Error("jobs consumer: claim failed", "error", err)
+			return
+		}
+		if job == nil {
+			return // file vide
+		}
+		w.logger.Info("Document Analyzer: job 'document.analyze' claimé",
+			"jobId", job.id, "documentId", job.documentID, "force", job.force)
+		w.processAnalysisJob(ctx, DocumentAnalysisJob{
+			DocumentID: job.documentID,
+			Force:      job.force,
+		})
+		if err := w.finalizeAnalysisJob(ctx, job.id); err != nil {
+			w.logger.Error("jobs consumer: finalize failed",
+				"jobId", job.id, "error", err)
+			return
+		}
+		w.logger.Info("Document Analyzer: job 'document.analyze' → done",
+			"jobId", job.id, "documentId", job.documentID)
+	}
+}
+
+// claimAnalysisJob — claim atomique d'un job 'document.analyze' pending
+// arrivé à échéance (miroir exact du claim du worker Rust : FOR UPDATE
+// SKIP LOCKED, attempts+1, verrou lockedAt/lockedBy).
+func (w *DocumentAnalyzerWorker) claimAnalysisJob(ctx context.Context) (*analysisQueueJob, error) {
+	var job analysisQueueJob
+	err := db.WithSystemTx(ctx, w.dbPool, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
+			UPDATE "jobs" SET
+				"status" = 'processing',
+				"attempts" = "attempts" + 1,
+				"lockedAt" = CURRENT_TIMESTAMP,
+				"lockedBy" = 'sect-api/doc-analyzer',
+				"startedAt" = CURRENT_TIMESTAMP,
+				"updatedAt" = CURRENT_TIMESTAMP
+			WHERE "id" = (
+				SELECT "id" FROM "jobs"
+				WHERE "status" = 'pending'
+				  AND "type" = 'document.analyze'
+				  AND "runAfter" <= CURRENT_TIMESTAMP
+				ORDER BY "priority" ASC, "createdAt" ASC
+				LIMIT 1
+				FOR UPDATE SKIP LOCKED
+			)
+			RETURNING "id", "payload"->>'documentId',
+				(COALESCE("payload"->>'force', 'false'))::boolean
+		`)
+		if err := row.Scan(&job.id, &job.documentID, &job.force); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				job = analysisQueueJob{} // file vide — cas nominal
+				return nil
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if job.id == "" {
+		return nil, nil
+	}
+	return &job, nil
+}
+
+// finalizeAnalysisJob — 'done' + horodatage (les échecs métier sont portés
+// par le document — cf. en-tête).
+func (w *DocumentAnalyzerWorker) finalizeAnalysisJob(ctx context.Context, jobID string) error {
+	return db.WithSystemTx(ctx, w.dbPool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE "jobs" SET "status" = 'done', "finishedAt" = CURRENT_TIMESTAMP,
+				"lastError" = NULL, "updatedAt" = CURRENT_TIMESTAMP
+			WHERE "id" = $1
+		`, jobID)
+		return err
+	})
 }

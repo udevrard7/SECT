@@ -4,10 +4,14 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/udevrard7/sect/backend/internal/db"
 	"github.com/udevrard7/sect/backend/internal/domain"
+	"github.com/udevrard7/sect/backend/internal/jobs"
 	"github.com/udevrard7/sect/backend/internal/storage"
 	"github.com/udevrard7/sect/backend/internal/worker"
 )
@@ -16,11 +20,19 @@ import (
 type DocumentUseCase struct {
 	docRepo domain.DocumentRepository
 	storage domain.StorageClient
+	// SECT-RUST-WORKER-2 : délégation de l'extraction au worker Rust.
+	dbPool        *pgxpool.Pool
+	useRustWorker bool
 }
 
 // NewDocumentUseCase crée un nouveau DocumentUseCase.
-func NewDocumentUseCase(docRepo domain.DocumentRepository, storageClient domain.StorageClient) *DocumentUseCase {
-	return &DocumentUseCase{docRepo: docRepo, storage: storageClient}
+// dbPool/useRustWorker (SECT-RUST-WORKER-2, config.UseRustWorker) : true →
+// l'extraction de texte part dans le worker Rust via la file "jobs"
+// (ADR-0014 §5 — première candidature migrée après la similarité) ; false →
+// le path Go synchrone d'origine est conservé intégralement (retour
+// arrière immédiat).
+func NewDocumentUseCase(docRepo domain.DocumentRepository, storageClient domain.StorageClient, dbPool *pgxpool.Pool, useRustWorker bool) *DocumentUseCase {
+	return &DocumentUseCase{docRepo: docRepo, storage: storageClient, dbPool: dbPool, useRustWorker: useRustWorker}
 }
 
 // UploadResult est le résultat d'un upload.
@@ -42,6 +54,16 @@ type UploadResult struct {
 //  5. Créer le document en DB avec cheminStockage = clé R2
 //  6. Déclencher l'analyse IA en arrière-plan
 func (uc *DocumentUseCase) Upload(ctx context.Context, claims db.SessionClaims, filename string, content []byte, uniteEnseignementID *string) (*UploadResult, error) {
+	// SECT-RUST-WORKER-2 : mode délégué — l'extraction (pdftotext/qpdf/
+	// OOXML, budget 45 s en synchrone dans la requête) part dans le
+	// worker Rust : upload R2 + job 'document.extract', retour immédiat.
+	// Rust chaîne 'document.analyze' pour le worker Go (l'IA reste Go).
+	// Repli AUTOMATIQUE sur le path synchrone d'origine si la
+	// présignature ou l'enqueue échouent (jamais de dépôt dégradé).
+	if uc.useRustWorker {
+		return uc.uploadDelegated(ctx, claims, filename, content, uniteEnseignementID)
+	}
+
 	role := domain.Role(claims.Role)
 	if role != domain.RoleEnseignant && role != domain.RoleAdmin {
 		return nil, &domain.UnauthorizedError{Message: "rôle non autorisé"}
@@ -141,6 +163,157 @@ func (uc *DocumentUseCase) Upload(ctx context.Context, claims db.SessionClaims, 
 		Message:   message,
 		WordCount: wordCount,
 	}, nil
+}
+
+// presignExtractionURL — SECT-RUST-WORKER-2 : URL présignée R2 (24 h) du
+// fichier d'un document — ce que le worker Rust télécharge pour extraire.
+const presignExtractionSeconds = 86400 // 24 h — large marge vs le poll nocturne
+
+// uploadDelegated — SECT-RUST-WORKER-2 : upload en mode délégué Rust.
+// Mêmes validations/rôles que l'upload d'origine (le fichier et le R2 sont
+// inchangés — c'est l'EXTRACTION qui part en arrière-plan) :
+//  1. Valider type + taille (identique) ;
+//  2. Upload R2 (identique) ;
+//  3. Créer le document statutAnalyse=EN_COURS (pipeline lancé,
+//     contenuTexte encore NULL — c'est Rust qui l'écrira) ;
+//  4. URL présignée 24 h + job 'document.extract' (le worker Rust
+//     télécharge, extrait, met à jour le document, enfile le job chaîné
+//     'document.analyze' consommé par le worker Go doc_analyzer) ;
+//  5. TOUT échec de délégation (presign/enqueue) → repli AUTOMATIQUE sur
+//     l'extraction Go synchrone d'origine (fallbackSyncAnalysis) — le
+//     dépôt ne peut pas rester EN_COURS à vie.
+func (uc *DocumentUseCase) uploadDelegated(ctx context.Context, claims db.SessionClaims, filename string, content []byte, uniteEnseignementID *string) (*UploadResult, error) {
+	role := domain.Role(claims.Role)
+	if role != domain.RoleEnseignant && role != domain.RoleAdmin {
+		return nil, &domain.UnauthorizedError{Message: "rôle non autorisé"}
+	}
+	mimeType, supported := domain.IsSupportedFileType(filename)
+	if !supported {
+		return nil, &domain.ValidationError{Field: "file", Message: "format non supporté. Formats acceptés : PDF, DOCX, PPTX, DOC, PPT, TXT, MD"}
+	}
+	fileSize := len(content)
+	if int64(fileSize) > domain.MaxFileSize {
+		return nil, &domain.ValidationError{Field: "file", Message: "fichier trop volumineux. Taille maximale : 50 Mo"}
+	}
+
+	objectKey := storage.GenerateObjectKey(claims.UserID, filename)
+	if uc.storage != nil {
+		_, err := uc.storage.Upload(ctx, domain.StorageObject{
+			Key:           objectKey,
+			Content:       content,
+			ContentType:   mimeType,
+			ContentLength: int64(fileSize),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("upload to R2: %w", err)
+		}
+	}
+
+	sizeInt := fileSize
+	doc, err := uc.docRepo.Create(ctx, domain.CreateDocumentInput{
+		OwnerID:             claims.UserID,
+		NomFichier:          filename,
+		CheminStockage:      objectKey,
+		TailleFichier:       &sizeInt,
+		TypeMime:            &mimeType,
+		StatutAnalyse:       domain.StatutAnalyseEnCours, // pipeline lancé
+		UniteEnseignementID: uniteEnseignementID,
+	})
+	if err != nil {
+		if uc.storage != nil {
+			_ = uc.storage.Delete(ctx, objectKey)
+		}
+		return nil, fmt.Errorf("create document: %w", err)
+	}
+
+	// Délégation : URL présignée + job 'document.extract'.
+	inserted := false
+	if uc.storage != nil && uc.dbPool != nil {
+		if url, perr := uc.storage.PresignURL(ctx, objectKey, presignExtractionSeconds); perr == nil {
+			inserted, perr = jobs.EnqueueDocumentExtract(ctx, uc.dbPool, doc.ID, url, filename, false)
+			if perr != nil {
+				slog.Warn("SECT-RUST-WORKER-2 : enqueue document.extract échoué — repli Go synchrone",
+					"documentId", doc.ID, "error", perr)
+			}
+		} else {
+			slog.Warn("SECT-RUST-WORKER-2 : presign échoué — repli Go synchrone",
+				"documentId", doc.ID, "error", perr)
+		}
+	}
+	if inserted {
+		slog.Info("SECT-RUST-WORKER-2 : extraction déléguée au worker Rust",
+			"documentId", doc.ID, "nomFichier", filename)
+		return &UploadResult{
+			Document:  doc,
+			Message:   "Document importé — extraction de texte et analyse IA lancées en arrière-plan",
+			WordCount: 0,
+		}, nil
+	}
+
+	// Repli Go synchrone (parité v2 d'origine — jamais de dépôt dégradé).
+	return uc.fallbackSyncAnalysis(ctx, doc, filename, content)
+}
+
+// fallbackSyncAnalysis — SECT-RUST-WORKER-2 : repli Go de l'extraction
+// APRÈS création du document (la délégation Rust a échoué). Reproduit la
+// fin de l'Upload d'origine : extractTextV2 + UpdateAnalysis (contenuTexte
+// + EN_COURS, ou EN_ATTENTE + note) + job channel d'analyse.
+func (uc *DocumentUseCase) fallbackSyncAnalysis(ctx context.Context, doc *domain.Document, filename string, content []byte) (*UploadResult, error) {
+	res := extractTextV2(ctx, filename, content)
+
+	var wordCount int
+	var message string
+	if res.Extracted {
+		wordCount = countWords(res.Text)
+		txt := res.Text
+		enCours := domain.StatutAnalyseEnCours
+		if uerr := uc.docRepo.UpdateAnalysis(ctx, doc.ID, domain.UpdateAnalysisInput{
+			ContenuTexte:       &txt,
+			StatutAnalyse:      &enCours,
+			ClearErreurAnalyse: true,
+		}); uerr != nil {
+			slog.Error("fallbackSyncAnalysis: update contenuTexte échoué", "documentId", doc.ID, "error", uerr)
+		}
+		select {
+		case worker.DocumentAnalysisQueue <- worker.DocumentAnalysisJob{DocumentID: doc.ID}:
+		default:
+		}
+		message = fmt.Sprintf("Document importé — texte extrait (%d mots), analyse IA en cours", wordCount)
+	} else {
+		attente := domain.StatutAnalyseEnAttente
+		note := res.Note
+		if uerr := uc.docRepo.UpdateAnalysis(ctx, doc.ID, domain.UpdateAnalysisInput{
+			StatutAnalyse: &attente,
+			ErreurAnalyse: &note,
+		}); uerr != nil {
+			slog.Error("fallbackSyncAnalysis: update note échoué", "documentId", doc.ID, "error", uerr)
+		}
+		message = "Document importé — analyse IA indisponible : " + res.Note
+	}
+
+	if fresh, ferr := uc.docRepo.FindByID(ctx, doc.ID); ferr == nil {
+		doc = fresh
+	}
+	return &UploadResult{Document: doc, Message: message, WordCount: wordCount}, nil
+}
+
+// RustWorkerEnabled — SECT-RUST-WORKER-2 : le mode délégué est-il actif ?
+func (uc *DocumentUseCase) RustWorkerEnabled() bool { return uc.useRustWorker }
+
+// DelegateRustExtraction — SECT-RUST-WORKER-2 : enfile 'document.extract'
+// pour le worker Rust (re-extraction d'un document dont contenuTexte manque
+// — bouton « Analyser »). Rust mettra à jour le document puis enfilera le
+// job chaîné 'document.analyze' (force propagé). Retourne (inséré, erreur) ;
+// (false, nil) = pas de mode délégué OU doublon dédoublonné (déjà en file).
+func (uc *DocumentUseCase) DelegateRustExtraction(ctx context.Context, doc *domain.Document, force bool) (bool, error) {
+	if !uc.useRustWorker || uc.storage == nil || uc.dbPool == nil || doc.CheminStockage == "" {
+		return false, nil
+	}
+	url, err := uc.storage.PresignURL(ctx, doc.CheminStockage, presignExtractionSeconds)
+	if err != nil {
+		return false, fmt.Errorf("presign: %w", err)
+	}
+	return jobs.EnqueueDocumentExtract(ctx, uc.dbPool, doc.ID, url, doc.NomFichier, force)
 }
 
 // List liste les documents de l'utilisateur courant.
@@ -254,6 +427,13 @@ func (uc *DocumentUseCase) EnsureContenuTexte(ctx context.Context, claims db.Ses
 	}
 	if doc.ContenuTexte != nil && strings.TrimSpace(*doc.ContenuTexte) != "" {
 		return doc, nil // déjà extrait
+	}
+	// SECT-RUST-WORKER-2 : mode délégué — PAS d'extraction synchrone ici
+	// (le calcul part au worker Rust) ; l'appelant (analyzeDocument) enfile
+	// 'document.extract' et la chaîne Rust→Go conclura. On rend le document
+	// tel quel (contenuTexte nil).
+	if uc.useRustWorker {
+		return doc, nil
 	}
 	if uc.storage == nil || doc.CheminStockage == "" {
 		return doc, nil // rien à tenter

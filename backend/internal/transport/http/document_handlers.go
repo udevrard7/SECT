@@ -241,7 +241,45 @@ func (s *Server) analyzeDocument(w http.ResponseWriter, r *http.Request) {
 
 	// Vérifier qu'il y a du contenu à analyser APRÈS la tentative de
 	// re-extraction (message actionnable si toujours rien).
+	//
+	// SECT-RUST-WORKER-2 : mode délégué — la re-extraction part dans le
+	// worker Rust (job 'document.extract', URL présignée 24 h) : Rust extrait,
+	// met à jour contenuTexte, puis enfile le job chaîné 'document.analyze'
+	// (consommé par le worker Go — l'IA et son failover restent Go). L'analyse
+	// suit donc AUTOMATIQUEMENT — le frontend poll statutAnalyse comme avant.
 	if doc.ContenuTexte == nil || *doc.ContenuTexte == "" {
+		if s.documentUC.RustWorkerEnabled() {
+			enCours := domain.StatutAnalyseEnCours
+			_ = s.documentUC.UpdateAnalysis(r.Context(), claims, docID, domain.UpdateAnalysisInput{
+				StatutAnalyse:      &enCours,
+				ClearErreurAnalyse: true,
+			})
+			inserted, derr := s.documentUC.DelegateRustExtraction(r.Context(), doc, true)
+			if derr == nil && inserted {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":     "EN_COURS",
+					"documentId": docID,
+					"message":    "Extraction de texte relancée en arrière-plan — l'analyse IA suivra automatiquement.",
+				})
+				return
+			}
+			if derr == nil && !inserted {
+				// Déjà en file (dédoublonnage 24 h) — pas de double emploi.
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":     "EN_COURS",
+					"documentId": docID,
+					"message":    "Extraction déjà en file — l'analyse IA suivra automatiquement.",
+				})
+				return
+			}
+			// derr != nil → on retombe sur le 400 d'origine (raison
+			// actionnable affichée) : la délégation ne doit jamais masquer
+			// un diagnostic honnête.
+		}
 		detail := "ce document n'a pas de contenu texte à analyser"
 		if doc.ErreurAnalyse != nil && *doc.ErreurAnalyse != "" {
 			detail = *doc.ErreurAnalyse
