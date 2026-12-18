@@ -9337,3 +9337,103 @@ Push sur main (3 commits : b62da581 backend, 81516c3f worker-rs+CI,
 binaire `sect-worker` actif sur VM2, première tâche réelle (similarité)
 déléguée et vérifiée E2E, retour arrière documenté (USE_RUST_WORKER=false +
 systemctl restart sect-api).**
+
+## SECT-RUST-WORKER-2 — candidatures ADR-0014 §5 : audit + migration de l'extraction de documents (19 décembre 2026)
+
+### 1. Décision (autorisation exploitant : « poursuit avec toutes les candidatures listées dans l'ADR-0014 §5 en suivant le même principe »)
+
+Audit read-only des trois candidatures, puis exécution de la seule
+justifiée :
+
+- **Extraction de documents (R2/PDF) — MIGRÉE** : `extractTextV2`
+  (document_extraction.go) tournait en SYNCHRONE dans la requête HTTP
+  d'upload ET du bouton « Analyser » (budget 45 s, sous-processus
+  qpdf/pdftotext + parsing OOXML de fichiers ≤ 50 Mo dans le process
+  sect-api) — le gourmand le plus visible du bottleneck map, catégorie
+  « parsing / traitement massif de fichiers » prescrite pour Rust ;
+- **Audio/lecture vocale — RESTE GO** : IO-bound (script LLM + TTS avec
+  machine à états failover/cooldown/quota en base) ; lecture vocale =
+  requête client synchrone (Go garde les connexions) ;
+- **Agrégats analytiques — RESTENT SQL/Go** : GROUP BY Postgres + fonctions
+  SECURITY DEFINER + réplique locale sect_replica (ADR-0013 §6) —
+  rapatrier les lignes vers Rust serait strictement pire.
+
+### 2. Livré
+
+- **worker-rs/src/document.rs** — handler `document.extract` : GET HTTPS
+  de l'URL présignée (reqwest+rustls ring, plafond 50 Mo, 403/404 →
+  Permanent, réseau/5xx → Retryable), qpdf (30 s) + pdftotext -layout
+  (45 s) + DOCX/PPTX (zip + tokenizer XML minimal déterministe — zéro
+  dépendance XML externe) + normalisation PORT ÉGAL À L'IDENTIQUE du Go
+  (même ordre des règles, troncature %.200s du stderr) → UPDATE Document
+  (contenuTexte + EN_COURS, ou EN_ATTENTE + note) + INSERT du job chaîné
+  `document.analyze` DANS LA MÊME TRANSACTION (atomique) → done.
+  Payload : `{documentId, url, filename, force}`.
+- **Claims TYPÉS (invariant nouveau)** : `db.rs claim_next` filtre
+  `"type" = ANY(RUST_HANDLED_TYPES)` (similarity.epreuve,
+  document.extract, rust.echo) — un job d'un autre type reste pending
+  pour son consommateur légitime. Le consommateur Go filtre
+  symétriquement `type='document.analyze'`. Jamais de claim croisé.
+- **Go** : `internal/jobs.EnqueueDocumentExtract` (priorité 50,
+  dédoublonnage pending/processing seulement — un échec ne bloque JAMAIS
+  le retry utilisateur 24 h) ; `usecase/document.go` upload délégué
+  (R2 → EN_COURS → presign 24 h → job → retour immédiat ; REPLI GO
+  SYNCHRONE automatique si presign/enqueue échouent — jamais de dépôt
+  dégradé) ; bouton « Analyser » : re-extraction déléguée quand
+  contenuTexte manque (202 « l'analyse suivra automatiquement »), job
+  channel inchangé sinon (l'IA reste Go) ; **consommateur Go des jobs
+  `document.analyze`** dans doc_analyzer_worker (adaptive ticker 30 s
+  jour / planchers nuit — claim SKIP LOCKED identique, réutilise
+  processAnalysisJob TEL QUEL, finalize done) ; main.go câble le tout.
+  Flag `USE_RUST_WORKER` existant (défaut false — Render/dev
+  inchangés), consommateur TOUJOURS actif (draine les jobs résiduels
+  après retour arrière).
+- **VM2 OUTILS RESTAURÉS** : poppler-utils + qpdf installés sur l'hôte
+  (le Dockerfile les avait, la migration binaire natif
+  SECT-OCI-DEPLOY-NATIVE les avait perdus — l'extraction PDF était
+  silencieusement dégradée « outil absent » en prod depuis). pdftotext
+  24.02.0, qpdf 11.9.0.
+
+### 3. E2E sandbox → Neon PRODUCTION (avant tout push — dérisquage)
+
+Worker exécuté depuis le sandbox contre le pooler sect_app de prod
+(DSN sect.env VM2), ticks accélérés :
+- **run 1** : révèle et corrige un bug de sérialisation (payload jsonb
+  passé en String → $2::jsonb échoue → passer serde_json::Value en
+  paramètre direct, feature with-serde_json-1) ;
+- **run 2** : révèle une faille d'architecture RÉELLE — le claim
+  non-filtré attrapait le job chaîné `document.analyze` (Go) et le
+  FAILAIT « type inconnu ». Même le worker Rust de PROD (binaire v1 non
+  filtré) l'a fait sur le job de test → origine de l'invariant claims
+  typés (§2). Correction du dédoublonnage au passage (failed ≠ blocage
+  24 h — un échec d'extraction doit rester retentable) ;
+- **run 3 (md)** : README.md via URL HTTPS publique → 38 023 car.
+  extraits, Document mis à jour (contenuTexte + EN_COURS), job chaîné
+  inséré, extract → done, job chaîné RESTÉ PENDING (claim typé
+  opérationnel) ;
+- **run 4 (pdf)** : sample.pdf réel → qpdf + pdftotext → 2 851 car.,
+  force=true propagé au job chaîné ;
+- **consommateur Go simulé à l'identique** (sect_app + SET LOCAL claims
+  system-worker/ADMIN + le claim UPDATE...RETURNING exact de
+  claimAnalysisJob) : claim + finalize done — RLS jobs_all_system
+  laisse passer, payload documentId/force corrects ;
+- purge complète des artefacts de test (file vide).
+
+### 4. Déploiement et vérification
+
+Push sur main → run deploy-oci (sect-api + sect-worker).
+
+### 5. Vérification production (à compléter post-run CI)
+
+- Run CI attendu : 5/5 SUCCESS (gate/changes/deploy/deploy-rust-worker) ;
+- VM2 : sect-worker actif avec les claims typés, journal « file jobs » ;
+- E2E prod : job document.extract réel → extraction → chaîne
+  document.analyze → consommateur Go sect-api → analyse IA → chapitres →
+  statut ANALYSE (pipeline complet Rust→Go).
+
+**Statut : extraction de documents MIGRÉE au worker Rust (2e tâche,
+après similarité) — chemin balisé Rust→Go (chaîne de jobs transactionnelle)
+prouvé, audio et agrégats audités et laissés en Go/SQL avec justification
+écrite (ADR-0014 §5). Retour arrière inchangé : USE_RUST_WORKER=false +
+systemctl restart sect-api (paths Go conservés, consommateur draine la
+file résiduelle).**

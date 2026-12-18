@@ -2,7 +2,7 @@
 
 | Champ | Valeur |
 |---|---|
-| **Statut** | Proposé (tutorat) → **DÉCIDÉ (exploitant, 18/12/2026 — « je valide tous selon tes recommandations ») et LIVRÉ en prod (18/12, SECT-RUST-WORKER-1)** |
+| **Statut** | Proposé (tutorat) → **DÉCIDÉ (exploitant, 18/12/2026 — « je valide tous selon tes recommandations ») et LIVRÉ en prod (18/12, SECT-RUST-WORKER-1 ; 19/12, SECT-RUST-WORKER-2 — §5)** |
 | **Date** | 18 décembre 2026 |
 | **Décideurs** | Ulrich EVRARD (exploitant), Z.ai Code (tutorat) |
 | **Parent** | ADR-0006 (backend OCI), ADR-0013 (BD hybride Neon × OCI — cadences §11.4), FIX-5 (similarity), SECT-OCI-DEPLOY-NATIVE (pipeline binaire natif) |
@@ -83,9 +83,36 @@ prescrite pour Rust.
   post-exam, documenté pour ne pas dégrader le budget CU Neon (le poll
   nocturne reste aligné sur la grille des autres workers).
 
-## 5. Prochaines candidatures (non exécutées — décision exploitant)
+## 5. Candidatures suivantes — statut après audit (décision exploitant)
 
-L'audit Phase 1 liste : extraction de documents (R2/PDF —
+L'audit Phase 1 listait : extraction de documents (R2/PDF —
 `document_extraction.go`), audio/lecture vocale (IO + transcode),
-agrégats analytiques. Toute migration suit le même protocole : audit
-d'abord, feature flag, path Go conservé, E2E vérifié.
+agrégats analytiques. La même autorisation (« je valide tous selon tes
+recommandations… execute l'ensemble des tâches ») a couvert l'audit ET
+l'exécution ; conclusions (SECT-RUST-WORKER-2, 18-19/12) :
+
+1. **Extraction de documents — MIGRÉE (SECT-RUST-WORKER-2)** : c'était le
+   gourmand le plus visible (budget 45 s en SYNCHRONE dans la requête
+   HTTP d'upload, sous-processus qpdf/pdftotext + parsing 50 Mo en RAM
+   du process API). Job `document.extract` (URL présignée R2 24 h) →
+   Rust extrait (port byte-identique) → chaîne `document.analyze`
+   consommée par le worker Go (l'IA et son failover restent Go — IO-bound).
+   Repli Go automatique par upload si présignature/enqueue échouent.
+2. **Audio/lecture vocale — RESTE GO** : la chaîne est IO-bound (script
+   LLM + synthèse TTS Gemini/MeloTTS/Voxtral) avec machine à états
+   failover/cooldown/quota couplée aux providers en base ; le « calcul »
+   (concat WAV/MP3 = memcpy, durée = estimation bitrate) est trivial.
+   La lecture vocale est de plus une requête client SYNCHRONE — Go garde
+   les connexions clients (prescription).
+3. **Agrégats analytiques — RESTENT SQL/Go** : le calcul vit dans
+   Postgres (COUNT/AVG/GROUP BY, fonctions SECURITY DEFINER « agrégats
+   année courante ») et les lectures analytiques routent déjà vers la
+   réplique locale `sect_replica` (ADR-0013 §6 Phase 3). Rapatrier des
+   lignes vers un worker Rust serait strictement pire (bande passante +
+   CU Neon).
+
+Toute future migration suit le même protocole : audit d'abord, feature
+flag, path Go conservé, E2E vérifié. **Nouvel invariant issu de -2 : les
+claims sont TYPÉS** — chaque consommateur (Rust comme Go) ne claim que
+les types qu'il sait traiter (`RUST_HANDLED_TYPES` côté Rust, filtre
+`type='…'` côté Go) : jamais de claim croisé entre consommateurs.
