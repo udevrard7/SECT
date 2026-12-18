@@ -9163,3 +9163,52 @@ sect-app-git-* → rejet) détaillée ci-dessous après exécution.
 exploitant : poser le secret GitHub `GENIUSPAY_WEBHOOK_SECRET` (whsec_live_…
 du dashboard GeniusPay) avant d'activer Wave — le prochain deploy-oci le
 propagera sur la VM automatiquement (+ le poser sur Render pour le standby).
+
+---
+
+## SECT-OCI-DEPLOY-NATIVE — deploy-oci.yml réécrit pour le binaire natif VM2 (18 décembre 2026)
+
+### 1. Diagnostic — l'écart pipeline/prod
+
+- SECT-OCI-DEPLOY-3 a fait évoluer la VM2 vers un **binaire natif systemd**
+  (`sect-api.service` : `ExecStart=/opt/sect/bin/sect-api`,
+  `EnvironmentFile=/opt/sect/sect.env`, `User=sect`, port 8090) — docker a
+  été retiré de la VM (`docker: command not found`, vérifié SSH). Le flux
+  `deploy-oci.yml` en place (GHCR + `docker compose pull && up -d`, dernier
+  run #75 du 5/12) échouerait donc au prochain push `backend/**`.
+- La VM actuelle est **x86_64** (2 vCPU, 1 Go) ; l'Ampere A1 visé par
+  oci-hunter (MIGRATION-A1.md) sera **arm64** — les deux architectures sont
+  désormais compilées et le script déploie celle qui correspond à `uname -m`
+  (zéro maintenance au jour de la migration A1).
+
+### 2. Le nouveau flux
+
+- build : `CGO_ENABLED=0 GOOS=linux GOARCH=amd64|arm64 go build
+  -ldflags="-s -w"` (parité flags avec le Dockerfile / backend-ci.yml),
+  **sans GHCR** (Render, standby, construit lui-même son image depuis le
+  dépôt).
+- deploy SSH : garde-fous (bonne VM + arch) → seed-once `sect.env` **en
+  parité stricte avec l'ancien flux** (WORKER_DAY_MIN_INTERVAL, NEON_API_KEY,
+  assainissement CORS_ORIGINS, GENIUSPAY_WEBHOOK_SECRET — cible passée du
+  `.env` compose à `/opt/sect/sect.env`, lectures via `sudo -n`) → swap du
+  binaire avec backup unique `sect-api.prev` → `systemctl restart sect-api`
+  → healthcheck `127.0.0.1:${PORT}/health` → **rollback automatique** vers
+  `.prev` si insalubre après 30 s (+ dump journalctl).
+- Shutdown gracieux confirmé : `cmd/api/main.go` fait `signal.Notify(SIGTERM)`
+  → `httpServer.Shutdown` + flush final du SessionCache — le redéploiement
+  ne perd pas les réponses en attente de flush write-behind (cycle 30 s).
+- Environnement GitHub `oci-production` : aucune règle de protection (vérifié
+  par API) — le job ne reste pas en attente d'approbation.
+
+### 3. Validation locale avant push
+
+- `yaml.safe_load` OK ; script embarqué extrait et `bash -n` OK ; zéro
+  interpolation `${{ }}` dans le corps du script (pattern secrets conservé :
+  les secrets passent par `envs`, jamais interpolés).
+
+### 4. Déploiement et vérification
+
+Push sur `main` → run deploy-oci #76 (paths : le workflow lui-même) — build
+amd64+arm64 → scp → seed-once (no-ops attendus : tout est déjà posé) →
+swap+restart+healthcheck local → smoke test public `/health`. Résultat
+complété ci-dessous après exécution.

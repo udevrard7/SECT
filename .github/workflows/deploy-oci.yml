@@ -1,21 +1,27 @@
 # ============================================================
-# SECT-OCI-HYBRID-1 — CI/CD backend → VM OCI Marseille (primaire)
+# SECT-OCI-DEPLOY-NATIVE — CI/CD backend → VM2 OCI (primaire)
 #
-# 1. build   : image Docker multi-arch (linux/arm64 pour l'Ampere A1 +
-#              linux/amd64 pour le debug/local) → GHCR
-# 2. deploy  : SSH sur la VM → docker compose pull && up -d
+# Contexte (SECT-OCI-DEPLOY-3, déc. 2026) : la VM2 n'exécute PLUS
+# docker — le service systemd sect-api lance le binaire natif
+# /opt/sect/bin/sect-api (EnvironmentFile /opt/sect/sect.env,
+# port 8090, User=sect). L'ancien flux GHCR + docker compose
+# échouerait donc au prochain push backend/** (docker absent).
 #
-# Secrets GitHub requis (Settings → Secrets and variables → Actions) :
-#   OCI_SSH_HOST  — IP publique de la VM (ex. 132.x.x.x)
-#   OCI_SSH_USER  — utilisateur SSH (ex. ubuntu ou opc)
-#   OCI_SSH_KEY   — clé privée OpenSSH autorisée sur la VM
+# 1. build   : binaires Go statiques linux/amd64 (VM actuelle,
+#              x86_64) + linux/arm64 (l'Ampere A1 chassé par
+#              oci-hunter sera arm64 — MIGRATION-A1.md) ; le
+#              script déploie celui qui correspond à `uname -m`.
+# 2. deploy  : SSH sur la VM → seed-once sect.env (parité avec
+#              l'ancien flux) → swap du binaire avec backup
+#              sect-api.prev → systemctl restart sect-api →
+#              healthcheck 127.0.0.1:{PORT} → ROLLBACK automatique
+#              si insalubre. Le shutdown SIGTERM du binaire est
+#              gracieux (flush final du SessionCache, cmd/api/main.go).
 #
-# Secret OPTIONNEL : GENIUSPAY_WEBHOOK_SECRET (whsec_live_… du tableau de bord
-# GeniusPay) — seed-once dans /opt/sect/.env au premier deploy où il est posé.
-# Absent = webhook 503 fail-closed (voulu tant que Wave n'est pas activé).
-#
-# Tant que ces secrets ne sont pas posés, le job deploy est SKIPPÉ
-# (le build reste vert — la porte `gate` ci-dessous).
+# Secrets GitHub requis (INCHANGÉS) :
+#   OCI_SSH_HOST / OCI_SSH_USER / OCI_SSH_KEY
+# Optionnels (seed-once, jamais écrasés) : NEON_API_KEY,
+#   GENIUSPAY_WEBHOOK_SECRET (absent = webhook 503 fail-closed).
 #
 # Render continue de builder son côté (render.yaml, autoDeploy) —
 # c'est le STANDBY : ne pas toucher à son workflow.
@@ -31,13 +37,10 @@ on:
       - '.github/workflows/deploy-oci.yml'
   workflow_dispatch:
 
-env:
-  REGISTRY: ghcr.io
-
 jobs:
   # ------------------------------------------------------------
   # Porte : les secrets SSH sont-ils configurés ? (permet au workflow
-  # d'atterrir vert avant l'onboarding de la VM, sans faille)
+  # d'atterrir vert sans secrets — le deploy est simplement SKIPPÉ)
   # ------------------------------------------------------------
   gate:
     runs-on: ubuntu-latest
@@ -51,122 +54,86 @@ jobs:
             echo "SSH secrets présents — deploy OCI activé"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "SSH secrets absents — deploy OCI SKIPPÉ (build seulement)"
+            echo "SSH secrets absents — deploy OCI SKIPPÉ"
           fi
 
   # ------------------------------------------------------------
-  # Build multi-arch + push GHCR
-  # ------------------------------------------------------------
-  build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      image: ${{ steps.image.outputs.name }}
-      digest: ${{ steps.push.outputs.digest }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Nom d'image (repo lowercased — requis par GHCR)
-        id: image
-        run: echo "name=${REGISTRY}/${GITHUB_REPOSITORY,,}/sect-api" >> "$GITHUB_OUTPUT"
-
-      - name: Set up QEMU (build ARM64 sur runner AMD64)
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build & push (linux/arm64 + linux/amd64)
-        id: push
-        uses: docker/build-push-action@v7
-        with:
-          context: backend
-          file: backend/Dockerfile
-          platforms: linux/arm64,linux/amd64
-          push: true
-          tags: |
-            ${{ steps.image.outputs.name }}:latest
-            ${{ steps.image.outputs.name }}:${{ github.sha }}
-          # SECT-OCI-DEPLOY-3 : PAS de cache GHA — le backend type=gha ne scope
-          # pas les plateformes en multi-arch et a servi des layers amd64 à la
-          # cible arm64 (binaire x86-64 dans une image linux/arm64 → exec
-          # format error sur l'Ampere A1, preuve ELF e_machine=0x3E). Build
-          # sans cache ≈ 2 min (cross-compile native, QEMU seulement sur les
-          # stages alpine triviaux) : la correction prime sur la vitesse.
-          # cache-from: type=gha
-          # cache-to: type=gha,mode=max
-
-  # ------------------------------------------------------------
-  # Deploy SSH sur la VM OCI
+  # Build + deploy binaire natif (swap + healthcheck + rollback)
   # ------------------------------------------------------------
   deploy:
-    needs: [gate, build]
+    needs: [gate]
     if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
     environment: oci-production
     steps:
-      # SECT-INFRA-MONITOR-1 : le compose évolue dans le dépôt (montage ro du
-      # staging backup /var/lib/sect-backup → /state/backup) — il est
-      # synchronisé AVANT le up -d (le compose VM dérivait sinon au fil des
-      # déploiements, comme la grille fixe 172.28.0.0/24 de la phase 3).
-      - name: Checkout (compose à synchroniser)
+      - name: Checkout
         uses: actions/checkout@v4
-      - name: Sync docker-compose.yml vers la VM
+
+      - name: Set up Go (même version/pin que backend-ci)
+        # actions/setup-go@v7.0.0 (épinglé SHA — supply-chain)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27'
+          cache-dependency-path: backend/go.sum
+
+      - name: Build binaires natifs (amd64 + arm64 — CGO off, statiques)
+        run: |
+          cd backend
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/sect-api-linux-amd64 ./cmd/api
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o dist/sect-api-linux-arm64 ./cmd/api
+          ls -la dist/
+          sha256sum dist/sect-api-linux-*
+
+      - name: scp binaires vers la VM
         uses: appleboy/scp-action@v1.0.0
         with:
           host: ${{ secrets.OCI_SSH_HOST }}
           username: ${{ secrets.OCI_SSH_USER }}
           key: ${{ secrets.OCI_SSH_KEY }}
-          source: "deploy/oci/docker-compose.yml"
-          target: "/tmp/sect-compose-sync"
-      - name: Deploy sur la VM (pull + up)
+          source: "backend/dist/sect-api-linux-*"
+          target: "/tmp/sect-deploy"
+
+      - name: Deploy sur la VM (seed-once + swap binaire + restart + rollback auto)
         uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.OCI_SSH_HOST }}
           username: ${{ secrets.OCI_SSH_USER }}
           key: ${{ secrets.OCI_SSH_KEY }}
           script_stop: true
-          # SECT-INFRA-MONITOR-1 : la clé Neon passe par envs (jamais
-          # interpolée dans le corps du script — pattern secrets).
+          # Les secrets transitent par envs (jamais interpolés dans le
+          # corps du script — pattern secrets, règle d'or runbook).
           envs: NEON_API_KEY_SECRET, GENIUSPAY_WEBHOOK_SECRET_VALUE
           script: |
             set -euo pipefail
-            cd /opt/sect
-            # SECT-INFRA-MONITOR-1 : compose synchronisé depuis le dépôt
-            # (scp ci-dessus) — remplacé AVANT le up -d.
-            mv -f /tmp/sect-compose-sync/deploy/oci/docker-compose.yml /opt/sect/docker-compose.yml
-            rm -rf /tmp/sect-compose-sync
-            # L'image par digest exact (immutabilité du déploiement)
-            sed -i "s|^API_IMAGE=.*|API_IMAGE=${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}|" .env 2>/dev/null || true
-            # ADR-0013 §13 — plancher jour 15 min (décision exploitant, 10/10/2026).
-            # SEED-ONCE : posé seulement s'il n'existe pas déjà dans .env ;
-            # une valeur posée/modifiée à la main sur la VM n'est JAMAIS écrasée.
-            grep -q '^WORKER_DAY_MIN_INTERVAL=' .env || \
-              printf '# ADR-0013 §13 : plancher jour 15 min (décision exploitant 10/10/2026)\nWORKER_DAY_MIN_INTERVAL=15m\n' >> .env
-            # SECT-INFRA-MONITOR-1 : control plane Neon (onglet Infrastructure
-            # de /monitoring) — SEED-ONCE, et UNIQUEMENT si le secret GitHub
-            # NEON_API_KEY est posé non vide (vide = section « non configurée »
-            # côté console, jamais un seed vide qui verrouillerait la valeur).
-            if [ -n "${NEON_API_KEY_SECRET:-}" ] && ! grep -q '^NEON_API_KEY=' .env; then
-              printf '# SECT-INFRA-MONITOR-1 : monitoring infra (control plane — ne réveille pas le compute)\nNEON_API_KEY=%s\nNEON_PROJECT_ID=autumn-rain-10233998\n' "$NEON_API_KEY_SECRET" >> .env
+
+            # ── Garde-fous : bonne VM, bonne arch ─────────────────────
+            [ -d /opt/sect/bin ] || { echo "ERREUR : /opt/sect/bin absent — mauvaise VM ?"; exit 1; }
+            case "$(uname -m)" in
+              x86_64)  BIN=sect-api-linux-amd64 ;;
+              aarch64) BIN=sect-api-linux-arm64 ;;
+              *) echo "ERREUR : arch $(uname -m) non prise en charge"; exit 1 ;;
+            esac
+            SRC="/tmp/sect-deploy/backend/dist/$BIN"
+            [ -f "$SRC" ] || SRC="$(find /tmp/sect-deploy -type f -name "$BIN" -print -quit)"
+            [ -f "$SRC" ] || { echo "ERREUR : binaire $BIN introuvable dans /tmp/sect-deploy"; exit 1; }
+            echo "Binaire : $SRC ($(stat -c '%s' "$SRC") octets)"
+
+            ENVF=/opt/sect/sect.env
+
+            # ── seed-once / maintenance sect.env (parité ancien flux ;   ──
+            # ── règle d'or : une valeur posée n'est JAMAIS écrasée)       ──
+            # ADR-0013 §13 — plancher jour 15 min (décision exploitant).
+            sudo -n grep -q '^WORKER_DAY_MIN_INTERVAL=' "$ENVF" || \
+              printf '# ADR-0013 §13 : plancher jour 15 min (décision exploitant 10/10/2026)\nWORKER_DAY_MIN_INTERVAL=15m\n' | sudo -n tee -a "$ENVF" >/dev/null
+            # SECT-INFRA-MONITOR-1 : control plane Neon — UNIQUEMENT si le
+            # secret GitHub est posé non vide (jamais un seed vide).
+            if [ -n "${NEON_API_KEY_SECRET:-}" ] && ! sudo -n grep -q '^NEON_API_KEY=' "$ENVF"; then
+              printf '# SECT-INFRA-MONITOR-1 : monitoring infra (control plane — ne réveille pas le compute)\nNEON_API_KEY=%s\nNEON_PROJECT_ID=autumn-rain-10233998\n' "$NEON_API_KEY_SECRET" | sudo -n tee -a "$ENVF" >/dev/null
             fi
-            # SECT-AUDIT-2026-12 (correctif env VM) : CORS_ORIGINS — retrait des
-            # previews Vercel https://sect-app-git-*.vercel.app. Le wildcard
-            # sect-app-git-* autorisait N'IMPORTE QUELLE preview Vercel à porter
-            # des credentials vers l'API prod. Idempotent : no-op si déjà propre.
-            # Liste vide après nettoyage → défaut documenté (.env.example).
-            if grep -q '^CORS_ORIGINS=' .env; then
-              _cors_now="$(grep '^CORS_ORIGINS=' .env | tail -n1 | cut -d= -f2-)"
+            # SECT-AUDIT-2026-12 (correctif env VM) : retrait des origins
+            # preview sect-app-git-* de CORS_ORIGINS. Idempotent.
+            if sudo -n grep -q '^CORS_ORIGINS=' "$ENVF"; then
+              _cors_now="$(sudo -n grep '^CORS_ORIGINS=' "$ENVF" | tail -n1 | cut -d= -f2-)"
               _cors_new=""
               IFS=',' read -ra _cors_parts <<< "$_cors_now"
               for _o in "${_cors_parts[@]}"; do
@@ -177,40 +144,53 @@ jobs:
               done
               [ -z "$_cors_new" ] && _cors_new="https://sect-app.vercel.app,https://sect.ftci.fr"
               if [ "$_cors_now" != "$_cors_new" ]; then
-                sed -i "s|^CORS_ORIGINS=.*|CORS_ORIGINS=${_cors_new}|" .env
+                sudo -n sed -i "s|^CORS_ORIGINS=.*|CORS_ORIGINS=${_cors_new}|" "$ENVF"
                 echo "CORS_ORIGINS assainie : origins preview sect-app-git-* retirés → ${_cors_new}"
               else
                 echo "CORS_ORIGINS déjà propre (aucun origin preview)"
               fi
             fi
-            # SECT-AUDIT-2026-12 : secret HMAC des webhooks GeniusPay
-            # (whsec_live_… fourni par le tableau de bord GeniusPay). SEED-ONCE
-            # et UNIQUEMENT si le secret GitHub est posé non vide — absent =
-            # webhook 503 fail-closed (volontaire tant que Wave n'est pas activé).
-            if [ -n "${GENIUSPAY_WEBHOOK_SECRET_VALUE:-}" ] && ! grep -q '^GENIUSPAY_WEBHOOK_SECRET=' .env; then
-              printf '\n# GeniusPay : signature HMAC des webhooks (SECT-AUDIT-2026-12)\nGENIUSPAY_WEBHOOK_SECRET=%s\n' "$GENIUSPAY_WEBHOOK_SECRET_VALUE" >> .env
+            # SECT-AUDIT-2026-12 : secret HMAC webhooks GeniusPay — seed-once,
+            # uniquement si le secret GitHub est posé non vide (sinon 503
+            # fail-closed, voulu tant que Wave n'est pas activé).
+            if [ -n "${GENIUSPAY_WEBHOOK_SECRET_VALUE:-}" ] && ! sudo -n grep -q '^GENIUSPAY_WEBHOOK_SECRET=' "$ENVF"; then
+              printf '\n# GeniusPay : signature HMAC des webhooks (SECT-AUDIT-2026-12)\nGENIUSPAY_WEBHOOK_SECRET=%s\n' "$GENIUSPAY_WEBHOOK_SECRET_VALUE" | sudo -n tee -a "$ENVF" >/dev/null
               echo "GENIUSPAY_WEBHOOK_SECRET posé (seed-once)"
             fi
-            # SECT-INFRA-MONITOR-1 : staging backup lisible par l'utilisateur
-            # du conteneur (sect — non root). Uniquement timestamps + markers
-            # mensuels : zéro secret. Le dir avait été créé 750 pendant l'ère
-            # User=postgres du service (mesuré : permission denied run 38158907538).
+            # SECT-INFRA-MONITOR-1 : staging backup lisible (zéro secret).
             sudo -n chmod 0755 /var/lib/sect-backup 2>/dev/null || true
             sudo -n chmod a+r /var/lib/sect-backup/last_success /var/lib/sect-backup/restore-ok-* 2>/dev/null || true
-            docker compose pull api
-            docker compose up -d --remove-orphans
-            docker image prune -f
-            # Attendre le healthcheck (30s max) puis vérifier
-            for i in $(seq 1 15); do
-              if docker compose ps api | grep -q "healthy"; then
-                echo "OK — api healthy"
-                exit 0
-              fi
+
+            # ── Swap du binaire (backup unique sect-api.prev) ──────────
+            sudo -n install -m 0755 -o root -g root "$SRC" /opt/sect/bin/sect-api.new
+            sudo -n cp -a /opt/sect/bin/sect-api /opt/sect/bin/sect-api.prev
+            sudo -n mv -f /opt/sect/bin/sect-api.new /opt/sect/bin/sect-api
+            rm -rf /tmp/sect-deploy
+            sha256sum /opt/sect/bin/sect-api
+
+            # ── Restart + healthcheck local ─────────────────────────────
+            # NB : SIGTERM → shutdown gracieux (httpServer.Shutdown + flush
+            # final du SessionCache dans cmd/api/main.go) — les réponses en
+            # attente de flush write-behind (cycle 30 s) sont persistées.
+            API_PORT="$(sudo -n grep '^PORT=' "$ENVF" | tail -n1 | cut -d= -f2- || true)"
+            API_PORT="${API_PORT:-8090}"
+            sudo -n systemctl restart sect-api
+            OK=""
+            for _i in $(seq 1 15); do
+              if curl -fsS --max-time 3 "http://127.0.0.1:${API_PORT}/health" >/dev/null 2>&1; then OK=1; break; fi
               sleep 2
             done
-            echo "ERREUR — api pas healthy après 30s"
-            docker compose logs --tail 50 api
-            exit 1
+            if [ -z "$OK" ]; then
+              echo "ERREUR — sect-api pas sain après 30 s : ROLLBACK vers sect-api.prev"
+              sudo -n cp -a /opt/sect/bin/sect-api.prev /opt/sect/bin/sect-api
+              sudo -n systemctl restart sect-api
+              sleep 6
+              curl -fsS --max-time 5 "http://127.0.0.1:${API_PORT}/health" && echo " — rollback sain" || true
+              sudo -n journalctl -u sect-api -n 40 --no-pager || true
+              exit 1
+            fi
+            curl -fsS --max-time 5 "http://127.0.0.1:${API_PORT}/health"
+            echo " — OK : sect-api redéployé ($BIN) et sain"
         env:
           NEON_API_KEY_SECRET: ${{ secrets.NEON_API_KEY }}
           GENIUSPAY_WEBHOOK_SECRET_VALUE: ${{ secrets.GENIUSPAY_WEBHOOK_SECRET }}
