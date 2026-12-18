@@ -18,13 +18,28 @@
 #              si insalubre. Le shutdown SIGTERM du binaire est
 #              gracieux (flush final du SessionCache, cmd/api/main.go).
 #
+# SECT-RUST-WORKER-1 (ADR-0014, déc. 2026) : job supplémentaire
+# deploy-rust-worker — binaires Rust linux/amd64 + arm64 du
+# worker-rs/ (file de jobs PostgreSQL, table "jobs" migration
+# 000144) → swap /opt/sect/bin/sect-worker (backup .prev) →
+# unité deploy/oci/sect-worker.service installée → systemctl
+# enable/restart → vérification active + logs (+ rollback .prev).
+# Premier déploiement : seed-once USE_RUST_WORKER=true dans
+# sect.env (jamais écrasé ensuite — retour arrière exploitant :
+# USE_RUST_WORKER=false + systemctl restart sect-api).
+# Le job `changes` (dorny/paths-filter) ne redéploie CHAQUE
+# composant que si ses chemins ont bougé — un push worker-rs/**
+# seul ne redémarre PAS sect-api (et inversement).
+#
 # Secrets GitHub requis (INCHANGÉS) :
 #   OCI_SSH_HOST / OCI_SSH_USER / OCI_SSH_KEY
 # Optionnels (seed-once, jamais écrasés) : NEON_API_KEY,
 #   GENIUSPAY_WEBHOOK_SECRET (absent = webhook 503 fail-closed).
 #
 # Render continue de builder son côté (render.yaml, autoDeploy) —
-# c'est le STANDBY : ne pas toucher à son workflow.
+# c'est le STANDBY : ne pas toucher à son workflow. Le worker
+# Rust n'est PAS déployé sur Render (standby API-only,
+# WORKERS_ENABLED=false — ADR-0014 §6).
 # ============================================================
 name: Deploy backend to OCI
 
@@ -34,6 +49,7 @@ on:
     paths:
       - 'backend/**'
       - 'deploy/oci/**'
+      - 'worker-rs/**'
       - '.github/workflows/deploy-oci.yml'
   workflow_dispatch:
 
@@ -58,11 +74,39 @@ jobs:
           fi
 
   # ------------------------------------------------------------
-  # Build + deploy binaire natif (swap + healthcheck + rollback)
+  # SECT-RUST-WORKER-1 : quels composants ont changé ? (sect-api
+  # vs sect-worker) — chaque job de déploiement ne tourne QUE si
+  # ses propres chemins ont bougé. workflow_dispatch = tout (permet
+  # de forcer un redéploiement complet à la demande).
+  # ------------------------------------------------------------
+  changes:
+    runs-on: ubuntu-latest
+    needs: gate
+    outputs:
+      api: ${{ steps.filter.outputs.api }}
+      worker: ${{ steps.filter.outputs.worker }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            api:
+              - 'backend/**'
+              - 'deploy/oci/caddy-vhost.conf'
+              - 'deploy/oci/docker-compose.yml'
+              - '.github/workflows/deploy-oci.yml'
+            worker:
+              - 'worker-rs/**'
+              - 'deploy/oci/sect-worker.service'
+              - '.github/workflows/deploy-oci.yml'
+
+  # ------------------------------------------------------------
+  # Deploy sect-api — build + swap binaire + restart + rollback auto
   # ------------------------------------------------------------
   deploy:
-    needs: [gate]
-    if: needs.gate.outputs.ready == 'true'
+    needs: [gate, changes]
+    if: needs.gate.outputs.ready == 'true' && (needs.changes.outputs.api == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     environment: oci-production
     steps:
@@ -160,6 +204,13 @@ jobs:
             # SECT-INFRA-MONITOR-1 : staging backup lisible (zéro secret).
             sudo -n chmod 0755 /var/lib/sect-backup 2>/dev/null || true
             sudo -n chmod a+r /var/lib/sect-backup/last_success /var/lib/sect-backup/restore-ok-* 2>/dev/null || true
+            # SECT-RUST-WORKER-1 : feature flag délégation → worker Rust.
+            # Seed-once TRUE (retour arrière exploitant : false + restart
+            # sect-api — le path Go complet est conservé, cf. ADR-0014).
+            if ! sudo -n grep -q '^USE_RUST_WORKER=' "$ENVF"; then
+              printf '# SECT-RUST-WORKER-1 : délégation calculs lourds au worker Rust (rollback : false + restart sect-api)\nUSE_RUST_WORKER=true\n' | sudo -n tee -a "$ENVF" >/dev/null
+              echo "USE_RUST_WORKER=true posé (seed-once)"
+            fi
 
             # ── Swap du binaire (backup unique sect-api.prev) ──────────
             sudo -n install -m 0755 -o root -g root "$SRC" /opt/sect/bin/sect-api.new
@@ -200,3 +251,122 @@ jobs:
           sleep 5
           curl -fsS --max-time 20 "https://${{ vars.OCI_API_DOMAIN || 'api.sect.ftci.fr' }}/health" \
             && echo " — API OCI opérationnelle"
+
+  # ------------------------------------------------------------
+  # SECT-RUST-WORKER-1 : Deploy sect-worker — build Rust multi-arch
+  # + unité systemd + seed USE_RUST_WORKER + swap + restart + rollback.
+  # Pas de Render : le standby reste API-only (ADR-0014 §6).
+  # ------------------------------------------------------------
+  deploy-rust-worker:
+    needs: [gate, changes]
+    if: needs.gate.outputs.ready == 'true' && (needs.changes.outputs.worker == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: oci-production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust (stable — cibles amd64 + arm64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Cross-linker aarch64 (ring/rustls — asm C)
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Build binaires natifs (amd64 + arm64, release)
+        working-directory: worker-rs
+        run: |
+          cargo build --release --target x86_64-unknown-linux-gnu
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+            CARGO_CC_AARCH64_UNKNOWN_LINUX_GNU=aarch64-linux-gnu-gcc \
+            cargo build --release --target aarch64-unknown-linux-gnu
+          mkdir -p staging
+          cp target/x86_64-unknown-linux-gnu/release/sect-worker staging/sect-worker-linux-amd64
+          cp target/aarch64-unknown-linux-gnu/release/sect-worker staging/sect-worker-linux-arm64
+          ls -la staging/
+          sha256sum staging/sect-worker-linux-*
+
+      - name: scp binaire + unité systemd vers la VM
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: ${{ secrets.OCI_SSH_HOST }}
+          username: ${{ secrets.OCI_SSH_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          source: "worker-rs/staging/sect-worker-linux-*,deploy/oci/sect-worker.service"
+          target: "/tmp/sect-deploy-worker"
+
+      - name: Deploy sect-worker sur la VM (unité + swap + restart + rollback auto)
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.OCI_SSH_HOST }}
+          username: ${{ secrets.OCI_SSH_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script_stop: true
+          # AUCUN secret requis ici : le worker lit /opt/sect/sect.env
+          # (NEON_DATABASE_URL déjà posé — seed-once sect-api).
+          script: |
+            set -euo pipefail
+
+            # ── Garde-fous : bonne VM, bonne arch, fichiers présents ────
+            [ -d /opt/sect/bin ] || { echo "ERREUR : /opt/sect/bin absent — mauvaise VM ?"; exit 1; }
+            case "$(uname -m)" in
+              x86_64)  BIN=sect-worker-linux-amd64 ;;
+              aarch64) BIN=sect-worker-linux-arm64 ;;
+              *) echo "ERREUR : arch $(uname -m) non prise en charge"; exit 1 ;;
+            esac
+            SRC="$(find /tmp/sect-deploy-worker -type f -name "$BIN" -print -quit)"
+            UNIT_SRC="$(find /tmp/sect-deploy-worker -type f -name 'sect-worker.service' -print -quit)"
+            [ -n "$SRC" ] && [ -f "$SRC" ] || { echo "ERREUR : binaire $BIN introuvable dans /tmp/sect-deploy-worker"; exit 1; }
+            [ -n "$UNIT_SRC" ] && [ -f "$UNIT_SRC" ] || { echo "ERREUR : unité sect-worker.service introuvable"; exit 1; }
+            echo "Binaire : $SRC ($(stat -c '%s' "$SRC") octets) — unité : $UNIT_SRC"
+
+            ENVF=/opt/sect/sect.env
+
+            # ── seed-once USE_RUST_WORKER (règle d'or : jamais écrasé) ──
+            # Rollback exploitant : USE_RUST_WORKER=false + systemctl
+            # restart sect-api (le path Go complet est conservé).
+            if ! sudo -n grep -q '^USE_RUST_WORKER=' "$ENVF"; then
+              printf '# SECT-RUST-WORKER-1 : délégation calculs lourds au worker Rust (rollback : false + restart sect-api)\nUSE_RUST_WORKER=true\n' | sudo -n tee -a "$ENVF" >/dev/null
+              echo "USE_RUST_WORKER=true posé (seed-once)"
+            fi
+
+            # ── Unité systemd (source de vérité = repo, idempotente) ────
+            sudo -n install -m 0644 -o root -g root "$UNIT_SRC" /etc/systemd/system/sect-worker.service
+            sudo -n systemctl daemon-reload
+
+            # ── Swap du binaire (backup unique sect-worker.prev) ───────
+            PREV=0
+            sudo -n test -f /opt/sect/bin/sect-worker && PREV=1 || true
+            sudo -n install -m 0755 -o root -g root "$SRC" /opt/sect/bin/sect-worker.new
+            if [ "$PREV" = "1" ]; then
+              sudo -n cp -a /opt/sect/bin/sect-worker /opt/sect/bin/sect-worker.prev
+            fi
+            sudo -n mv -f /opt/sect/bin/sect-worker.new /opt/sect/bin/sect-worker
+            rm -rf /tmp/sect-deploy-worker
+            sha256sum /opt/sect/bin/sect-worker
+
+            # ── Démarrage + vérification (active + logs) ───────────────
+            sudo -n systemctl enable sect-worker >/dev/null 2>&1 || true
+            sudo -n systemctl restart sect-worker
+            OK=""
+            for _i in $(seq 1 10); do
+              if sudo -n systemctl is-active --quiet sect-worker; then OK=1; break; fi
+              sleep 2
+            done
+            if [ -z "$OK" ]; then
+              echo "ERREUR — sect-worker pas sain : logs puis ROLLBACK .prev"
+              sudo -n journalctl -u sect-worker -n 30 --no-pager || true
+              if [ "$PREV" = "1" ] && sudo -n test -f /opt/sect/bin/sect-worker.prev; then
+                sudo -n cp -a /opt/sect/bin/sect-worker.prev /opt/sect/bin/sect-worker
+                sudo -n systemctl restart sect-worker || true
+                echo " — rollback .prev effectué"
+              fi
+              exit 1
+            fi
+            sleep 4
+            # Le worker doit montrer sa file (ligne « file jobs : ») — preuve
+            # de connexion Neon + claims RLS opérationnels.
+            sudo -n journalctl -u sect-worker -n 12 --no-pager || true
+            echo " — OK : sect-worker actif ($BIN) et connecté à la file jobs"

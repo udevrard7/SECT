@@ -1,0 +1,26 @@
+[Unit]
+Description=SECT worker Rust — file jobs PostgreSQL (SECT-RUST-WORKER-1, ADR-0014)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sect
+Group=sect
+EnvironmentFile=/opt/sect/sect.env
+ExecStart=/opt/sect/bin/sect-worker
+WorkingDirectory=/opt/sect
+Restart=always
+RestartSec=3
+# SIGTERM → arrêt gracieux : le worker termine le job en cours puis rend la
+# main (cf. worker-rs/src/main.rs) ; 180 s couvre un job long avant SIGKILL
+# (un job interrompu reste 'processing' → réarmé par le reaper au reboot).
+TimeoutStopSec=180
+# Durcissement — même niveau que sect-api.service (VM2).
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
