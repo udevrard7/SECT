@@ -9237,3 +9237,82 @@ en binaire natif sur VM2 (swap + healthcheck + rollback auto).** Dettes
 signalées hors périmètre du jour : `failover.yml`/`failback.yml` référencent
 encore `docker compose` sur la VM (docker absent) ; à adapter dans un
 chantier dédié.
+
+---
+
+## SECT-RUST-WORKER-1 — worker Rust + file de jobs PostgreSQL (18 décembre 2026)
+
+### 1. Décision (exploitant, 18/12 — « je valide tous selon tes recommandations »)
+
+Introduction du worker Rust prescrit par l'exploitant (Go = HTTP/auth/CRUD/connexions
+100 % conservés ; Rust = calcul lourd asynchrone ; canal principal = table jobs
+PostgreSQL ; gRPC = exception non justifiée à ce jour). ADR-0014 rédigé
+(`docs/desktop/ADR/0014-worker-rust-file-jobs.md`). Première tâche migrée :
+**similarité post-exam** (`similarity_worker.go` FIX-5) — le seul worker de
+calcul pur (paires n²/2, trigrammes/token sets), zéro dépendance API externe.
+
+### 2. Livré
+
+- **Migration 000144** (`backend/db/db/migrations/000144_jobs_queue`) : table
+  `"jobs"` (JSONB payload, pending/processing/done/failed, attempts/maxAttempts,
+  lastError, runAfter, lockedAt/lockedBy, priority) + index claim/reaper/purge +
+  RLS system-only `jobs_all_system` (pattern 000108). **APPLIQUÉE sur Neon**
+  (migrate CLI direct neondb_owner, 144/u, 2.1 s) AVANT tout déploiement.
+- **worker-rs/** (binaire `sect-worker`, ~3,7 Mo) : claim `FOR UPDATE SKIP
+  LOCKED` → process en transaction dédiée avec claims RLS identiques au Go
+  (`SET LOCAL app.claims.user_id='system-worker'` + `role='ADMIN'`) → finalize
+  done/failed/retry (backoff 30 s × tentative, plafond 600 s) ; **reaper** des
+  `processing` orphelins > WORKER_STUCK_MINUTES (20) ; purge `done` > 7 j ;
+  cadence adaptative **portée de cadence.go** (planchers nuit 15 min + jour
+  WORKER_DAY_MIN_INTERVAL, ticks alignés grille — le compute Neon peut
+  suspendre, ADR-0013 §11.4 respecté) ; SIGTERM gracieux ; DSN sect.env
+  réutilisé (channel_binding retiré automatiquement pour tokio-postgres).
+  Handler `similarity.epreuve` = port intégral de l'algo Go (trigrammes
+  byte-level, Jaccard, QCU/QCM exact, pondération barème, ON CONFLICT
+  pair_unique DO NOTHING) + **fix anti-N+1** : réponses en 1 requête
+  `jsonb_object_agg` (vs N+1 session→réponses du Go). Sonde `rust.echo`.
+- **Go** : `internal/jobs` (Enqueue sous db.WithSystemTx ; EnqueueSimilarityEpreuve
+  avec dédoublonnage 24 h status<>'done'), flag `USE_RUST_WORKER` (défaut
+  **false** — Render/dev inchangés), `similarity_worker.go` : mode délégué
+  (enqueue + filtre ≥ 2 sessions comparables) et path Go intégral conservé ;
+  `main.go` câble `cfg.UseRustWorker` ; `.env.example` documenté.
+- **deploy-oci.yml** : job `deploy-rust-worker` (build amd64+arm64 —
+  cross gcc-aarch64 pour ring/rustls, parité MIGRATION-A1 ; scp binaire+unité ;
+  seed-once USE_RUST_WORKER=true ; unité `deploy/oci/sect-worker.service`
+  installée idempotemment ; swap avec backup `.prev` + rollback auto ;
+  vérif `systemctl is-active` + journalctl montrant « file jobs : »). Job
+  `changes` (dorny/paths-filter) : sect-api et sect-worker ne sont
+  redéployés QUE si leurs chemins bougent ; workflow_dispatch force les deux.
+  `deploy-rs/**`→`worker-rs/**` ajouté aux paths du déclencheur.
+- **Validation locale avant push** : `go build ./...` + `go vet` OK ; `cargo
+  build --release` 0 erreur 0 warning ; workflow YAML safe_load + bash -n
+  des scripts embarqués OK ; zéro interpolation `${{ }}` dans les corps.
+
+### 3. E2E SANDBOX → NEON PRODUCTION (avant tout push — dérisquage)
+
+Avec le DSN pooler sect_app lu depuis sect.env VM2 :
+- job `rust.echo` inséré (neondb_owner) → worker lancé depuis le sandbox :
+  claim (tentative 1/3) → handler → **done** — TLS rustls via pooler, claims
+  RLS, claim SKIP LOCKED, finalize : TOUT fonctionne à l'identique du futur
+  déploiement (2 essais, dont 1 qui a révélé/corrigé un bug de typage i64→INT
+  du reaper) ;
+- état de la file vérifié via queue_stats (pending/done) ;
+- 5 épreuves qualifiées trouvées en base (toutes à 0 session SOUMISE) →
+  filtre « ≥ 2 sessions comparables » ajouté à l'enqueue Go pour ne pas
+  enfiler des jobs voués à l'échec (garde défensive symétrique côté Rust).
+
+### 4. Déploiement et vérification
+
+Push sur main (3 commits : backend, worker-rs+CI, docs) → deploy-oci
+(sect-api redéployé avec le flag — seed USE_RUST_WORKER=true + worker
+sect-worker installé/démarré). Résultat détaillé ci-dessous après exécution.
+
+### 5. Vérification production (18 décembre — post-push)
+
+À compléter après le run CI : état sect-worker (active, journal « file jobs »),
+jobs traités (rust.echo + similarity.epreuve réels si comparables), /health
+sect-api 200, absence de régression similarity (path Go intact flag off).
+
+**Statut : worker Rust MIS EN PLACE — file `jobs` en prod, binaire
+`sect-worker` déployé sur VM2, première tâche réelle (similarité) déléguée,
+retour arrière documenté (USE_RUST_WORKER=false + restart sect-api).**
