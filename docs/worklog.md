@@ -9303,16 +9303,37 @@ Avec le DSN pooler sect_app lu depuis sect.env VM2 :
 
 ### 4. Déploiement et vérification
 
-Push sur main (3 commits : backend, worker-rs+CI, docs) → deploy-oci
-(sect-api redéployé avec le flag — seed USE_RUST_WORKER=true + worker
-sect-worker installé/démarré). Résultat détaillé ci-dessous après exécution.
+Push sur main (3 commits : b62da581 backend, 81516c3f worker-rs+CI,
+8c8be72d docs) → run deploy-oci complet.
 
-### 5. Vérification production (18 décembre — post-push)
+### 5. Vérification production (18 décembre, 21:34-21:46 UTC — run SUCCESS)
 
-À compléter après le run CI : état sect-worker (active, journal « file jobs »),
-jobs traités (rust.echo + similarity.epreuve réels si comparables), /health
-sect-api 200, absence de régression similarity (path Go intact flag off).
+- Run CI : **gate/changes/deploy/deploy-rust-worker = 4/4 SUCCESS** — build
+  Rust amd64+arm64 (cross gcc-aarch64 pour ring/rustls) réussi DU PREMIER
+  coup ; sect-api redéployé (binaire 22,7 Mo, .prev conservé) + seed-once
+  `USE_RUST_WORKER=true` ; sect-worker installé (unité + binaire 3,7 Mo).
+- VM2 : `systemctl is-active sect-worker sect-api` → tous deux **active** ;
+  journal worker : `sect-worker démarré` puis `file jobs : pending=0
+  processing=0 done=2 failed=0` (connecté au pooler Neon sous claims RLS) ;
+  `/health` sect-api 200 (`0.2.0`).
+- **E2E production au tick aligné 21:45** : job `similarity.epreuve`
+  (épreuve réelle, inséré manuellement) → claim (1/3) → SELECT réels contre
+  le schéma de prod (aucune erreur SQL — le port Rust est conforme) → garde
+  « 0 session SOUMISEE — comparaison impossible » → job FAILED avec lastError
+  visible (voulu : données actuelles sans paires) ; sonde `rust.echo` → done.
+- **sect-api délègue correctement** : log Go 21:45:01 `"Similarity: délégation
+  au worker Rust","epreuves":5,"comparables":0` → aucun job enfilé pour les
+  épreuves sans paires comparables (zéro churn de jobs failed).
+- Reconnexion paresseuse VALIDÉE en prod : `connection closed` (Neon ferme
+  les connexions idle du pooler) → reset → reconnexion 1,2 s plus tard, claim
+  OK — la mécanique d'auto-guérison fait son travail.
+- File jobs après tests : 3 done, 1 failed (le job de garde ci-dessus),
+  `schema_migrations` = 144 clean (Neon = repo, aucune dérive).
+- Latence end-to-end constatée : enqueue (tick Go aligné) + pickup (poll
+  plancher 15 min) — conforme ADR-0013 §11.4 (budget CU Neon), sans impact
+  produit (asynchrone post-exam).
 
-**Statut : worker Rust MIS EN PLACE — file `jobs` en prod, binaire
-`sect-worker` déployé sur VM2, première tâche réelle (similarité) déléguée,
-retour arrière documenté (USE_RUST_WORKER=false + restart sect-api).**
+**Statut : worker Rust MIS EN PLACE ET EFFECTIF — file `jobs` en prod (144),
+binaire `sect-worker` actif sur VM2, première tâche réelle (similarité)
+déléguée et vérifiée E2E, retour arrière documenté (USE_RUST_WORKER=false +
+systemctl restart sect-api).**
