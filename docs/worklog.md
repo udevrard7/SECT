@@ -9212,3 +9212,28 @@ Push sur `main` → run deploy-oci #76 (paths : le workflow lui-même) — build
 amd64+arm64 → scp → seed-once (no-ops attendus : tout est déjà posé) →
 swap+restart+healthcheck local → smoke test public `/health`. Résultat
 complété ci-dessous après exécution.
+
+### 5. Vérification production (18 décembre — run #76 FAIL puis #77 SUCCESS)
+
+- Run #76 (push e66b760d) : gate + build amd64/arm64 OK (~45 s), **scp en
+  échec — `dial tcp ***:22: i/o timeout`** : le secret `OCI_SSH_HOST` visait
+  encore l'hôte de l'ère docker, injoignable. Les secrets GitHub
+  `OCI_SSH_HOST` / `OCI_SSH_USER` / `OCI_SSH_KEY` ont été mis à jour par API
+  (chiffrement libsodium) pour viser VM2 (130.110.248.90, `ubuntu`, clé
+  `ftci_vm_admin.pem` — autorisée sur la VM).
+- Run #77 (workflow_dispatch, même commit e66b760d) : **SUCCESS complet**.
+  Log SSH : `Binaire : sect-api-linux-amd64 (22732960 octets)` →
+  `CORS_ORIGINS déjà propre` (seed-once = no-op attendu) → `— OK :
+  sect-api redéployé (sect-api-linux-amd64) et sain` → `— API OCI
+  opérationnelle` (smoke test public).
+- VM2 post-déploiement : `/opt/sect/bin/sect-api` sha256 `4511e8cd…`
+  (= bit-à-bit le binaire construit par le runner), backup `sect-api.prev`
+  (ancien binaire du 9/12, sha `285d7400…`), service actif depuis
+  19:47:45 UTC, health local + public `{"status":"ok","version":"0.2.0"}`,
+  `/tmp/sect-deploy` purgé.
+
+**Statut : écart pipeline/prod FERMÉ — un push `backend/**` déploie désormais
+en binaire natif sur VM2 (swap + healthcheck + rollback auto).** Dettes
+signalées hors périmètre du jour : `failover.yml`/`failback.yml` référencent
+encore `docker compose` sur la VM (docker absent) ; à adapter dans un
+chantier dédié.
