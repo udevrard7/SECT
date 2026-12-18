@@ -9423,17 +9423,36 @@ Worker exécuté depuis le sandbox contre le pooler sect_app de prod
 
 Push sur main → run deploy-oci (sect-api + sect-worker).
 
-### 5. Vérification production (à compléter post-run CI)
+### 5. Vérification production (19 décembre, 22:27-23:01 UTC — SUCCESS)
 
-- Run CI attendu : 5/5 SUCCESS (gate/changes/deploy/deploy-rust-worker) ;
-- VM2 : sect-worker actif avec les claims typés, journal « file jobs » ;
-- E2E prod : job document.extract réel → extraction → chaîne
-  document.analyze → consommateur Go sect-api → analyse IA → chapitres →
-  statut ANALYSE (pipeline complet Rust→Go).
+- Run CI (push 7037a57a) : **4/4 SUCCESS** (gate/changes/deploy/
+  deploy-rust-worker — sect-api 22,7 Mo + sect-worker 5,6 Mo déployés,
+  .prev conservés). Run de suivi f45581dc (gofmt seul) : deploy OK,
+  rust-worker correctement SKIPPÉ (paths-filter).
+- **Fix au passage** : backend-ci (gate gofmt) échouait DEPUIS les commits
+  SECT-RUST-WORKER-1 (config.go/similarity_worker.go commités non
+  formatés) — reformatés + poussés (f45581dc), backend-ci → SUCCESS.
+- VM2 : sect-worker **active** avec claims typés (« file jobs :
+  pending=0 processing=0 done=3 failed=1 ») ; sect-api actif — journal
+  « Document Analyzer jobs consumer started (document.analyze, tick 30s
+  adaptatif) » (le consommateur Go est VIVANT en prod) ; pdftotext 24.02.0
+  + qpdf 11.9.0 installés sur l'hôte.
+- **E2E PROD complet (job réel, document synthétique, PDF public)** :
+  - 22:31 armé (job document.extract, URL HTTPS d'un PDF réel) ;
+  - 22:45:00 tick aligné nocturne → claim Rust → 22:45:02 « 2 851
+    caractères extraits — job document.analyze chaîné (force=true) » →
+    **done** (qpdf+pdftotext sur VM2 opérationnels) ;
+  - 23:00:00 tick aligné du consommateur Go → « job 'document.analyze'
+    claimé (force=true) » → 23:00:08 **« Document analyzed successfully,
+    chapters: 4 »** → job done — le force est propagé de bout en bout
+    (payload → Rust → job chaîné → Go) ;
+  - Document : statut **ANALYSE**, 4 chapitres réels (LLM de prod) ;
+  - artefacts purgés (file vide : 0 pending/0 processing).
 
-**Statut : extraction de documents MIGRÉE au worker Rust (2e tâche,
-après similarité) — chemin balisé Rust→Go (chaîne de jobs transactionnelle)
-prouvé, audio et agrégats audités et laissés en Go/SQL avec justification
-écrite (ADR-0014 §5). Retour arrière inchangé : USE_RUST_WORKER=false +
-systemctl restart sect-api (paths Go conservés, consommateur draine la
-file résiduelle).**
+**Statut : extraction de documents MIGRÉE AU WORKER RUST ET EFFECTIVE EN
+PROD — 2e tâche après similarité ; chaîne transactionnelle Rust→Go
+(extraction → analyse IA via jobs chaînés) prouvée E2E avec les journaux
+des DEUX services ; audio et agrégats audités et laissés en Go/SQL avec
+justification écrite (ADR-0014 §5). Retour arrière inchangé :
+USE_RUST_WORKER=false + systemctl restart sect-api (paths Go conservés,
+consommateur draine la file résiduelle).**
