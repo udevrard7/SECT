@@ -128,7 +128,14 @@ impl Db {
     /// CLAIM : un job 'pending' arrivé à échéance (priorité puis ancienneté),
     /// atomiquement passé en 'processing' (FOR UPDATE SKIP LOCKED — pattern
     /// multi-instance du promotion_worker.go §13).
-    pub async fn claim_next(&mut self, worker_id: &str) -> Result<Option<ClaimedJob>, String> {
+    ///
+    /// SECT-RUST-WORKER-2 : le claim ne porte QUE sur les types que CE worker
+    /// sait traiter — les autres types (ex 'document.analyze', consommé par
+    /// le worker Go doc_analyzer) restent 'pending' pour leur consommateur
+    /// légitime (chaque consommateur filtre par type : jamais de claim
+    /// croisé). La liste vit dans RUST_HANDLED_TYPES (main.rs) — tenir à
+    /// jour en même temps que handlers.rs (contrat par type de job).
+    pub async fn claim_next(&mut self, worker_id: &str, types: &[String]) -> Result<Option<ClaimedJob>, String> {
         let client = self.client().await?;
         let tx = client.transaction().await.map_err(|e| format!("claim : begin : {e}"))?;
         let mut tx = tx;
@@ -149,6 +156,7 @@ impl Db {
                 WHERE "id" = (
                     SELECT "id" FROM "jobs"
                     WHERE "status" = 'pending'
+                      AND "type" = ANY($2)
                       AND "runAfter" <= CURRENT_TIMESTAMP
                     ORDER BY "priority" ASC, "createdAt" ASC
                     LIMIT 1
@@ -156,7 +164,7 @@ impl Db {
                 )
                 RETURNING "id", "type", "payload", "attempts", "maxAttempts"
                 "#,
-                &[&worker_id],
+                &[&worker_id, &types],
             )
             .await;
         match row {

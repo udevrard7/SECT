@@ -9,6 +9,7 @@
 mod cadence;
 mod config;
 mod db;
+mod document;
 mod handlers;
 mod similarity;
 
@@ -19,6 +20,13 @@ use tokio::signal::unix::{signal, SignalKind};
 use config::Config;
 use db::{ClaimedJob, Db};
 use similarity::JobOutcome;
+
+/// SECT-RUST-WORKER-2 : types de jobs traités par CE worker Rust — le claim
+/// (db.rs claim_next) ne porte QUE sur cette liste : les autres types (ex
+/// 'document.analyze', consommé par le worker Go doc_analyzer) restent
+/// 'pending' pour leur consommateur légitime. À maintenir EN PHASE avec
+/// handlers.rs (chaque type y a son handler + son contrat de payload).
+const RUST_HANDLED_TYPES: &[&str] = &["similarity.epreuve", "document.extract", "rust.echo"];
 
 fn stamp() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
@@ -102,6 +110,7 @@ async fn main() {
     ));
 
     let mut database = Db::new(&cfg.database_url);
+    let handled_types: Vec<String> = RUST_HANDLED_TYPES.iter().map(|s| s.to_string()).collect();
     match database.queue_stats().await {
         Ok(stats) => log_info(&format!("file jobs : {stats}")),
         Err(e) => log_info(&format!("file jobs inaccessible (cycle 1) : {e}")),
@@ -147,7 +156,7 @@ async fn main() {
         // ── Vidage en rafale : tant qu'il y a un job, on enchaîne ──
         let mut processed: u64 = 0;
         loop {
-            let job = match database.claim_next(&cfg.worker_id).await {
+            let job = match database.claim_next(&cfg.worker_id, &handled_types).await {
                 Ok(j) => j,
                 Err(e) => {
                     log_err(&e);

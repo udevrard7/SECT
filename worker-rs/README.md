@@ -14,7 +14,14 @@ traitements lourds asynchrones. **ADR-0014** — partage prescrit :
 | Type de job | Payload | Effet |
 |---|---|---|
 | `similarity.epreuve` | `{"epreuveId": TEXT, "etablissementId": TEXT?, "seuilSimilarite": FLOAT}` | Port intégral de `backend/internal/worker/similarity_worker.go` (FIX-5) : paires n²/2, trigrammes Jaccard / tokens / exact, insère `SimilarityReport` (idempotent ON CONFLICT) |
+| `document.extract` | `{"documentId": TEXT, "url": TEXT (URL présignée R2 24 h), "filename": TEXT, "force": BOOL}` | SECT-RUST-WORKER-2 — port de `backend/internal/usecase/document_extraction.go` (extractTextV2) : GET HTTPS de l'URL (plafond 50 Mo), qpdf (best-effort) + `pdftotext -layout` (45 s) + OOXML zip/XML (DOCX/PPTX) + normalisation 400 k car. — byte-identique au Go. Met à jour `Document` (contenuTexte + EN_COURS, ou EN_ATTENTE + note), **chaîne `document.analyze` dans la même transaction** (consommé par le worker Go `doc_analyzer_worker` — l'IA et son failover restent Go) |
 | `rust.echo` | libre | Sonde E2E du pipeline (claim → process → done) |
+
+**Types enregistrés vs types claimés** : le claim (`db.rs claim_next`) ne porte
+QUE sur les types ci-dessus (`RUST_HANDLED_TYPES`, `main.rs`) — un job d'un
+AUTRE type (ex `document.analyze`, consommateur Go) reste `pending` pour son
+consommateur légitime. Chaque consommateur filtre par type : jamais de claim
+croisé.
 
 ## Mécanique
 
