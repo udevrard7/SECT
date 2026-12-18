@@ -104,6 +104,12 @@ type orphanCandidate struct {
 // policy User_select accepte is_system() pour voir les soft-deleted users
 // (sinon le filtre `deletedAt IS NULL` les cacherait).
 func (w *CleanupWorker) checkAndCleanup(ctx context.Context) {
+	// 0. VIGILANCE 3 (rapport d'audit Phase 1, SECT-PERF-1) : purge de
+	// rétention des événements de failover IA (append-only sinon — le pire
+	// constat de l'audit : table qui croit à vie). Toujours exécuté (avant
+	// l'early-return « no orphan users »).
+	w.purgeAIFailoverEvents(ctx)
+
 	// 1. Fetch les users à purger.
 	// Utilise SystemClaims pour bypass User_select (qui filtre deletedAt IS NULL).
 	candidates, err := w.fetchOrphanCandidates(ctx)
@@ -152,6 +158,39 @@ func (w *CleanupWorker) checkAndCleanup(ctx context.Context) {
 		"audited", audited,
 		"candidates", len(candidates),
 		"thresholdDays", orphanUserThresholdDays)
+}
+
+// purgeAIFailoverEvents — VIGILANCE 3 (rapport d'audit Phase 1,
+// SECT-PERF-1) : rétention des événements de bascule IA. La table était
+// append-only SANS purge (audit : « le pire constat ») — delete des
+// événements > 90 jours (même seuil que les orphelins RGPD), claims
+// system (policy AIFailoverEvent_delete_system, migration 000145).
+// Best-effort : un échec ne bloque jamais le reste du cleanup.
+func (w *CleanupWorker) purgeAIFailoverEvents(ctx context.Context) {
+	if w.dbPool == nil {
+		return
+	}
+	var purged int64
+	err := db.WithSystemTx(ctx, w.dbPool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+                        DELETE FROM "AIFailoverEvent"
+                        WHERE "createdAt" < CURRENT_TIMESTAMP - INTERVAL '90 days'
+                `)
+		if err != nil {
+			return err
+		}
+		purged = tag.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		w.logger.Error("CleanupWorker: purge AIFailoverEvent failed",
+			"error", err.Error())
+		return
+	}
+	if purged > 0 {
+		w.logger.Info("CleanupWorker: purged AIFailoverEvent rows (retention 90d)",
+			"count", purged)
+	}
 }
 
 // fetchOrphanCandidates récupère les users soft-deleted plus anciens que 90

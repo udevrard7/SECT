@@ -9,6 +9,7 @@ package http
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	appdb "github.com/udevrard7/sect/backend/internal/db"
 	"github.com/udevrard7/sect/backend/internal/domain"
+	sectjobs "github.com/udevrard7/sect/backend/internal/jobs"
 	"github.com/udevrard7/sect/backend/internal/middleware"
 	"github.com/udevrard7/sect/backend/internal/worker"
 )
@@ -96,12 +98,12 @@ func (s *Server) saveGradeOrFinalize(w http.ResponseWriter, r *http.Request) {
 	found := false
 	_ = appdb.WithTx(r.Context(), s.dbPool, claims, func(tx pgx.Tx) error {
 		err := tx.QueryRow(r.Context(), `
-			SELECT r."id"
-			FROM "Reponse" r
-			JOIN "SessionPassation" sp ON sp."id" = r."sessionId"
-			JOIN "Epreuve" e ON e."id" = sp."epreuveId"
-			WHERE r."sessionId" = $1 AND r."questionId" = $2 AND e."enseignantId" = $3
-		`, sessionID, questionID, claims.UserID).Scan(&reponseID)
+                        SELECT r."id"
+                        FROM "Reponse" r
+                        JOIN "SessionPassation" sp ON sp."id" = r."sessionId"
+                        JOIN "Epreuve" e ON e."id" = sp."epreuveId"
+                        WHERE r."sessionId" = $1 AND r."questionId" = $2 AND e."enseignantId" = $3
+                `, sessionID, questionID, claims.UserID).Scan(&reponseID)
 		if err == nil {
 			found = true
 		}
@@ -124,8 +126,8 @@ func (s *Server) saveGradeOrFinalize(w http.ResponseWriter, r *http.Request) {
 	allCorrected := false
 	_ = appdb.WithTx(r.Context(), s.dbPool, claims, func(tx pgx.Tx) error {
 		_ = tx.QueryRow(r.Context(), `
-			SELECT count(*) FROM "Reponse" WHERE "sessionId" = $1 AND "score" IS NULL
-		`, sessionID).Scan(&needsCorrection)
+                        SELECT count(*) FROM "Reponse" WHERE "sessionId" = $1 AND "score" IS NULL
+                `, sessionID).Scan(&needsCorrection)
 		allCorrected = needsCorrection == 0
 		return nil
 	})
@@ -146,11 +148,11 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, claims 
 	found := false
 	_ = appdb.WithTx(r.Context(), s.dbPool, claims, func(tx pgx.Tx) error {
 		err := tx.QueryRow(r.Context(), `
-			SELECT sp."epreuveId", sp."statut"::text
-			FROM "SessionPassation" sp
-			JOIN "Epreuve" e ON e."id" = sp."epreuveId"
-			WHERE sp."id" = $1 AND e."enseignantId" = $2
-		`, sessionID, claims.UserID).Scan(&epreuveID, &currentStatut)
+                        SELECT sp."epreuveId", sp."statut"::text
+                        FROM "SessionPassation" sp
+                        JOIN "Epreuve" e ON e."id" = sp."epreuveId"
+                        WHERE sp."id" = $1 AND e."enseignantId" = $2
+                `, sessionID, claims.UserID).Scan(&epreuveID, &currentStatut)
 		if err == nil {
 			found = true
 		}
@@ -166,15 +168,15 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, claims 
 	var totalPossible float64
 	_ = appdb.WithTx(r.Context(), s.dbPool, claims, func(tx pgx.Tx) error {
 		_ = tx.QueryRow(r.Context(), `
-			SELECT COALESCE(sum(r."score"), 0)
-			FROM "Reponse" r WHERE r."sessionId" = $1
-		`, sessionID).Scan(&totalScore)
+                        SELECT COALESCE(sum(r."score"), 0)
+                        FROM "Reponse" r WHERE r."sessionId" = $1
+                `, sessionID).Scan(&totalScore)
 
 		// totalPossible = sum(bareme) depuis EpreuveQuestion
 		_ = tx.QueryRow(r.Context(), `
-			SELECT COALESCE(sum(eq."bareme"), 0)
-			FROM "EpreuveQuestion" eq WHERE eq."epreuveId" = $1
-		`, epreuveID).Scan(&totalPossible)
+                        SELECT COALESCE(sum(eq."bareme"), 0)
+                        FROM "EpreuveQuestion" eq WHERE eq."epreuveId" = $1
+                `, epreuveID).Scan(&totalPossible)
 		return nil
 	})
 
@@ -190,21 +192,21 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, claims 
 	now := time.Now()
 	_ = appdb.WithTx(r.Context(), s.dbPool, claims, func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.Context(), `
-			UPDATE "SessionPassation"
-			SET "statut" = 'CORRIGEE', "score" = $1, "updatedAt" = CURRENT_TIMESTAMP
-			WHERE "id" = $2
-		`, totalScore, sessionID)
+                        UPDATE "SessionPassation"
+                        SET "statut" = 'CORRIGEE', "score" = $1, "updatedAt" = CURRENT_TIMESTAMP
+                        WHERE "id" = $2
+                `, totalScore, sessionID)
 		if err != nil {
 			return err
 		}
 
 		// Upsert Resultat
 		_, err = tx.Exec(r.Context(), `
-			INSERT INTO "Resultat" ("id", "sessionId", "scoreFinal", "totalPossible", "dateCorrection", "createdAt", "updatedAt")
-			VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-			ON CONFLICT ("sessionId") DO UPDATE SET
-				"scoreFinal" = $3, "totalPossible" = $4, "dateCorrection" = $5, "updatedAt" = CURRENT_TIMESTAMP
-		`, fmt.Sprintf("res-%s", sessionID[:8]), sessionID, totalScore, totalPossible, now)
+                        INSERT INTO "Resultat" ("id", "sessionId", "scoreFinal", "totalPossible", "dateCorrection", "createdAt", "updatedAt")
+                        VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        ON CONFLICT ("sessionId") DO UPDATE SET
+                                "scoreFinal" = $3, "totalPossible" = $4, "dateCorrection" = $5, "updatedAt" = CURRENT_TIMESTAMP
+                `, fmt.Sprintf("res-%s", sessionID[:8]), sessionID, totalScore, totalPossible, now)
 		return err
 	})
 
@@ -251,25 +253,25 @@ func (s *Server) batchAiGrade(w http.ResponseWriter, r *http.Request) {
 	_ = appdb.WithTx(r.Context(), s.dbPool, claims, func(tx pgx.Tx) error {
 		// Vérifier ownership
 		err := tx.QueryRow(r.Context(), `
-			SELECT sp."epreuveId"
-			FROM "SessionPassation" sp
-			JOIN "Epreuve" e ON e."id" = sp."epreuveId"
-			WHERE sp."id" = $1 AND e."enseignantId" = $2
-		`, sessionID, claims.UserID).Scan(&epreuveID)
+                        SELECT sp."epreuveId"
+                        FROM "SessionPassation" sp
+                        JOIN "Epreuve" e ON e."id" = sp."epreuveId"
+                        WHERE sp."id" = $1 AND e."enseignantId" = $2
+                `, sessionID, claims.UserID).Scan(&epreuveID)
 		if err != nil {
 			return err
 		}
 
 		// Récupérer toutes les réponses QRC/CODE/REFLEXION sans noteIA
 		rows, err := tx.Query(r.Context(), `
-			SELECT r."id", r."questionId"
-			FROM "Reponse" r
-			JOIN "Question" q ON q."id" = r."questionId"
-			WHERE r."sessionId" = $1
-			  AND r."noteIA" IS NULL
-			  AND r."contenu" IS NOT NULL
-			  AND q."type" IN ('QRC', 'CODE', 'REFLEXION')
-		`, sessionID)
+                        SELECT r."id", r."questionId"
+                        FROM "Reponse" r
+                        JOIN "Question" q ON q."id" = r."questionId"
+                        WHERE r."sessionId" = $1
+                          AND r."noteIA" IS NULL
+                          AND r."contenu" IS NOT NULL
+                          AND q."type" IN ('QRC', 'CODE', 'REFLEXION')
+                `, sessionID)
 		if err != nil {
 			return err
 		}
@@ -283,8 +285,14 @@ func (s *Server) batchAiGrade(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
-	// Queue les jobs (non-blocking send)
-	pushed := 0
+	// Enfiler les jobs — VIGILANCE 5 + durabilité (SECT-PERF-1, rapport
+	// d'audit Phase 1) : file DURABLE jobs 'correction.grade' si
+	// USE_JOBS_CORRECTION (INSERT qui survit aux redémarrages ; exécution
+	// 100 % Go, consommateur CorrectionWorker), sinon canal inchangé —
+	// mais PLUS de drop silencieux : 503 explicite si un job n'est pas
+	// accepté (le client réessaie ; noteIA IS NULL re-filtre).
+	accepted := 0
+	dropped := 0
 	for _, rep := range pending {
 		job := worker.CorrectionJob{
 			ReponseID:    rep.ID,
@@ -292,20 +300,43 @@ func (s *Server) batchAiGrade(w http.ResponseWriter, r *http.Request) {
 			QuestionID:   rep.QuestionID,
 			EnseignantID: claims.UserID,
 		}
+		if s.useJobsCorrection {
+			if err := sectjobs.EnqueueCorrection(r.Context(), s.dbPool,
+				job.ReponseID, job.SessionID, job.QuestionID, job.EnseignantID); err != nil {
+				// INSERT échoué (DB indisponible) → repli best-effort canal.
+				slog.Error("batchAiGrade: EnqueueCorrection échoué — repli canal",
+					"reponseId", job.ReponseID, "error", err)
+				select {
+				case worker.CorrectionQueue <- job:
+					accepted++
+				default:
+					dropped++
+				}
+				continue
+			}
+			accepted++
+			continue
+		}
 		select {
 		case worker.CorrectionQueue <- job:
-			pushed++
+			accepted++
 		default:
-			// Queue pleine — on continue
+			dropped++
 		}
+	}
+	if dropped > 0 {
+		writeJSONError(w, http.StatusServiceUnavailable,
+			fmt.Sprintf("file de correction saturée : %d/%d job(s) accepté(s) — réessayez dans un instant",
+				accepted, len(pending)))
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":  "EN_COURS",
-		"graded":  pushed,
+		"graded":  accepted,
 		"total":   len(pending),
-		"message": fmt.Sprintf("%d réponses envoyées à l'IA", pushed),
+		"message": fmt.Sprintf("%d réponses envoyées à l'IA", accepted),
 	})
 }

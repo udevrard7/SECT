@@ -139,3 +139,26 @@ func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID,
 	})
 	return jobID != "", err
 }
+
+// EnqueueCorrection — SECT-PERF-1 (vigilance 5 + durabilité, rapport
+// d'audit Phase 1) : file DURABLE pour les corrections IA. L'INSERT
+// remplace le push canal (CorrectionQueue buf 500 — drop silencieux si
+// pleine, jobs perdus au redémarrage) : un INSERT échoue VISIBLEMENT et
+// survit aux redémarrages.
+//
+// Payload : {"reponseId","sessionId","questionId","enseignantId"}.
+// L'exécution reste 100 % Go (IO-bound LLM, failover multi-providers) :
+// le consommateur est CorrectionWorker.StartJobsConsumer (claim TYPÉ
+// 'correction.grade' — jamais claimé par le worker Rust,
+// RUST_HANDLED_TYPES l'exclut ; invariant claims typés ADR-0014 §5).
+//
+// Pas de dédoublonnage : le handler ne sélectionne que les réponses avec
+// noteIA IS NULL (re-quérir ne re-corrige pas les déjà-corrigées) — même
+// sémantique que l'ancien push canal.
+func EnqueueCorrection(ctx context.Context, pool *pgxpool.Pool, reponseID, sessionID, questionID, enseignantID string) error {
+	payload := fmt.Sprintf(
+		`{"reponseId":%q,"sessionId":%q,"questionId":%q,"enseignantId":%q}`,
+		reponseID, sessionID, questionID, enseignantID,
+	)
+	return Enqueue(ctx, pool, "correction.grade", payload)
+}

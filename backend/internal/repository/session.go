@@ -495,6 +495,47 @@ func (r *SessionRepository) UpdateReponseScore(ctx context.Context, reponseID st
 	return tx.Commit(ctx)
 }
 
+// UpdateReponseScores — VIGILANCE 2 (rapport d'audit Phase 1, SECT-PERF-1) :
+// batch du Submit. Une SEULE transaction (claims posés une fois + unnest)
+// persiste les scores auto-gradés au lieu de ~6 aller-retours par réponse
+// (begin + 3-4 claims + UPDATE + commit) au pic de soumission de fin
+// d'épreuve (~40 réponses → 1 tx au lieu de ~40). Sémantique identique à
+// N appels à UpdateReponseScore : mêmes claims (l'étudiant soumetteur),
+// même UPDATE par id, les ids absents sont silencieusement ignorés
+// (SQL SET ne touche que les lignes jointes).
+func (r *SessionRepository) UpdateReponseScores(ctx context.Context, reponseIDs []string, scores []float64) error {
+	if len(reponseIDs) == 0 {
+		return nil
+	}
+	claims, ok := db.ClaimsFromContext(ctx)
+	if !ok {
+		return fmt.Errorf("no RLS claims in context")
+	}
+
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// SESSION-RLS-FIX : mêmes claims que UpdateReponseScore (étudiant).
+	if err := db.SetClaimsTx(ctx, tx, claims); err != nil {
+		return fmt.Errorf("set claims: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+                UPDATE "Reponse" AS r
+                SET "score" = s.score
+                FROM unnest($1::text[], $2::float8[]) AS s(id, score)
+                WHERE r."id" = s.id
+        `, reponseIDs, scores)
+	if err != nil {
+		return fmt.Errorf("update reponse scores (batch): %w", err)
+	}
+
+	return tx.Commit(ctx)
+}
+
 // AddAlerte ajoute une alerte à la session (bypass RLS).
 func (r *SessionRepository) AddAlerte(ctx context.Context, sessionID string, penalite float64, alerte domain.AlerteInput) error {
 	claims, ok := db.ClaimsFromContext(ctx)

@@ -341,6 +341,11 @@ func main() {
 		correctionWorker := worker.NewCorrectionWorker(pool, logger, aiService)
 		correctionWorker.RecoverInterruptedCorrections(context.Background())
 		correctionWorker.Start(context.Background())
+		// SECT-PERF-1 : consommation de la file DURABLE 'correction.grade'
+		// (jobs, migration 000144) — TOUJOURS actif : draine les jobs
+		// résiduels même après retour arrière USE_JOBS_CORRECTION=false
+		// (même convention que docAnalyzer.StartJobsConsumer).
+		correctionWorker.StartJobsConsumer(context.Background())
 
 		docAnalyzer := worker.NewDocumentAnalyzerWorker(pool, logger, aiService, documentRepo)
 		docAnalyzer.RecoverInterruptedAnalyses(context.Background())
@@ -461,6 +466,11 @@ func main() {
 	// ADR-0012 (monitoring P5) : config des canaux d'alerting exposée à
 	// l'UI (GET /api/monitoring/rules → channels).
 	server.WithAlertingConfig(alertingCfg)
+
+	// SECT-PERF-1 (vigilance 5 + durabilité corrections) : file DURABLE
+	// jobs 'correction.grade' si USE_JOBS_CORRECTION=true (sinon canal
+	// CorrectionQueue inchangé — défaut). Retour arrière : env + restart.
+	server.WithJobsCorrection(cfg.UseJobsCorrection)
 
 	// SECT-NOTIF-DISPATCHER-1 : dispatcher central de notifications.
 	// Instancié APRÈS le serveur (le hub SSE global est dans transport/http,

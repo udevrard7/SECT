@@ -221,21 +221,28 @@ func SystemClaims() SessionClaims {
 // pgx + QueryExecModeExec peut ne pas appliquer correctement set_config local
 // pour l'évaluation des policies RLS. SET LOCAL est l'équivalent SQL standard
 // et est traité différemment par pgx (commande DDL plutôt que SELECT).
+//
+// VIGILANCE 1 (rapport d'audit Phase 1, SECT-PERF-1) : les 3-5 SET LOCAL
+// séparés (un aller-retour chacun) sont remplacés par UN SEUL
+// SELECT set_config(..., true)×N — un seul aller-retour par transaction.
+// set_config(..., is_local=true) ≡ SET LOCAL (nettoyé en fin de tx), et le
+// patron littéral-échappé est déjà prouvé en prod sous ce pool
+// (correction_worker.go getQuestionAndReponse — même QueryExecMode). Les
+// paramètres bindés restent proscrits (RLS-POOLER-FIX ci-dessus). ~482 sites
+// WithTx bénéficient d'office (×4 round-trips en moins sur Neon pooler).
+// Sémantique inchangée : user_id/role/etablissement_id toujours posés,
+// filiere_id seulement si non vide.
 func SetClaimsTx(ctx context.Context, tx pgx.Tx, claims SessionClaims) error {
-	// SET LOCAL ne supporte pas les paramètres bindés ($1). On utilise
-	// pgEscape pour l'échappement sûr (anti-injection SQL).
-	setters := []string{
-		fmt.Sprintf("SET LOCAL app.claims.user_id = '%s'", pgEscape(claims.UserID)),
-		fmt.Sprintf("SET LOCAL app.claims.role = '%s'", pgEscape(claims.Role)),
-		fmt.Sprintf("SET LOCAL app.claims.etablissement_id = '%s'", pgEscape(claims.EtablissementID)),
-	}
+	setters := fmt.Sprintf(
+		"SELECT set_config('app.claims.user_id', '%s', true), "+
+			"set_config('app.claims.role', '%s', true), "+
+			"set_config('app.claims.etablissement_id', '%s', true)",
+		pgEscape(claims.UserID), pgEscape(claims.Role), pgEscape(claims.EtablissementID))
 	if claims.FiliereID != "" {
-		setters = append(setters, fmt.Sprintf("SET LOCAL app.claims.filiere_id = '%s'", pgEscape(claims.FiliereID)))
+		setters += fmt.Sprintf(", set_config('app.claims.filiere_id', '%s', true)", pgEscape(claims.FiliereID))
 	}
-	for _, s := range setters {
-		if _, err := tx.Exec(ctx, s); err != nil {
-			return fmt.Errorf("set claims: %w", err)
-		}
+	if _, err := tx.Exec(ctx, setters); err != nil {
+		return fmt.Errorf("set claims: %w", err)
 	}
 	return nil
 }

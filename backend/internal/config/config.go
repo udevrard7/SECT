@@ -135,6 +135,18 @@ type Config struct {
 	// le path Go reprend au tick suivant).
 	UseRustWorker bool
 
+	// SECT-PERF-1 (vigilance 5 + durabilité des corrections, rapport
+	// d'audit Phase 1) : file DURABLE pour les corrections IA.
+	// false (défaut) → CorrectionQueue (canal Go buf 500 — drop silencieux
+	// si pleine, jobs perdus au redémarrage) : comportement inchangé.
+	// true → les handlers INSERTENT des jobs 'correction.grade' (table
+	// "jobs", migration 000144) consommés par CorrectionWorker (l'exécution
+	// reste 100 % Go — IO-bound LLM, failover multi-providers).
+	// Retour arrière : sect.env USE_JOBS_CORRECTION=false + restart — le
+	// consommateur draine la file résiduelle (claims typés, jamais
+	// claimé par Rust : RUST_HANDLED_TYPES exclut correction.grade).
+	UseJobsCorrection bool
+
 	// ADR-0013 §6 Phase 3 (SECT-REPLICA-3) — lectures analytiques locales.
 	// REPLICA_DATABASE_URL = DSN vers la réplique logique sect_replica sur
 	// le cluster local 5433 de la VM OCI (host 172.28.0.1, réseau docker
@@ -226,6 +238,10 @@ func Load() (*Config, error) {
 		// Défaut false (Render standby et dev locaux inchangés —
 		// seed-once sur la VM2 par deploy-oci.yml).
 		UseRustWorker: getEnvBool("USE_RUST_WORKER", false),
+
+		// SECT-PERF-1 : corrections IA sur file DURABLE (défaut false —
+		// comportement inchangé ; activé sur VM2 après validation).
+		UseJobsCorrection: getEnvBool("USE_JOBS_CORRECTION", false),
 
 		// ADR-0013 §6 Phase 3 — feature flag lectures analytiques
 		// réplique locale (vide = OFF, cf. doc du champ).

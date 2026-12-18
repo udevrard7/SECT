@@ -3,12 +3,14 @@ package http
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	appdb "github.com/udevrard7/sect/backend/internal/db"
 	"github.com/udevrard7/sect/backend/internal/domain"
+	sectjobs "github.com/udevrard7/sect/backend/internal/jobs"
 	"github.com/udevrard7/sect/backend/internal/middleware"
 	"github.com/udevrard7/sect/backend/internal/notification"
 	"github.com/udevrard7/sect/backend/internal/worker"
@@ -497,15 +499,45 @@ func (s *Server) aiGradeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Pousser les jobs dans la CorrectionQueue
-	pushed := 0
+	// 2. Enfiler les jobs — VIGILANCE 5 + durabilité (SECT-PERF-1, rapport
+	// d'audit Phase 1). USE_JOBS_CORRECTION=true → file DURABLE jobs
+	// 'correction.grade' (INSERT qui survit aux redémarrages ; l'exécution
+	// reste 100 % Go, consommateur CorrectionWorker). Sinon → canal
+	// CorrectionQueue inchangé. Dans les DEUX cas : plus de drop silencieux
+	// — un job non accepté répond 503 explicite (le client réessaie ; la
+	// requête ne re-sélectionne que les réponses noteIA IS NULL).
+	accepted := 0
+	dropped := 0
 	for _, job := range jobs {
+		if s.useJobsCorrection {
+			if err := sectjobs.EnqueueCorrection(r.Context(), s.dbPool,
+				job.ReponseID, job.SessionID, job.QuestionID, job.EnseignantID); err != nil {
+				// INSERT échoué (DB indisponible) → repli best-effort canal.
+				slog.Error("aiGradeSession: EnqueueCorrection échoué — repli canal",
+					"reponseId", job.ReponseID, "error", err)
+				select {
+				case worker.CorrectionQueue <- job:
+					accepted++
+				default:
+					dropped++
+				}
+				continue
+			}
+			accepted++
+			continue
+		}
 		select {
 		case worker.CorrectionQueue <- job:
-			pushed++
+			accepted++
 		default:
-			// Queue pleine — on continue
+			dropped++
 		}
+	}
+	if dropped > 0 {
+		writeJSONError(w, http.StatusServiceUnavailable,
+			fmt.Sprintf("file de correction saturée : %d/%d job(s) accepté(s) — réessayez dans un instant",
+				accepted, len(jobs)))
+		return
 	}
 
 	// 3. Retourner 202 Accepted
@@ -513,8 +545,8 @@ func (s *Server) aiGradeSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":    "EN_COURS",
-		"message":   fmt.Sprintf("Correction IA lancee pour %d reponse(s).", pushed),
-		"jobCount":  pushed,
+		"message":   fmt.Sprintf("Correction IA lancee pour %d reponse(s).", accepted),
+		"jobCount":  accepted,
 		"sessionId": sessionID,
 	})
 }

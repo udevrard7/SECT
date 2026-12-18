@@ -583,15 +583,34 @@ func (s *Server) examPrepQA(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// examPrepQAMaxDocChars — VIGILANCE 4 (rapport d'audit Phase 1, SECT-PERF-1) :
+// plafond du contenu document injecté dans le prompt system du Q&A RAG.
+// 80 000 caractères ≈ 20 k tokens : au-dessus d'un polycopié dense type
+// (le Q&A étudiant cible des passages, pas l'intégralité du cours), très
+// en-dessous des 400 k stockés — coût/latence divisés d'autant.
+const examPrepQAMaxDocChars = 80_000
+
 // buildExamPrepQAPrompt construit les messages (system + user) pour le Q&A RAG.
 //
 // Le système est configuré pour répondre STRICTEMENT à partir du contenu du
 // document fourni (évite les hallucinations). Si la réponse n'est pas dans
 // le document, l'IA doit l'indiquer clairement plutôt que d'inventer.
+//
+// VIGILANCE 4 (rapport d'audit Phase 1, SECT-PERF-1) : le contenu était
+// injecté ENTIER dans le prompt (jusqu'à maxContenuTexteChars = 400 000
+// caractères) — coût/latence/réseau par question étudiant. Troncature à
+// examPrepQAMaxDocChars, marqueur explicite pour l'IA.
 func buildExamPrepQAPrompt(docContent, question, userRole string) []ai.ChatMessage {
 	roleHint := "étudiant"
 	if userRole == "ENSEIGNANT" || userRole == "ADMIN" {
 		roleHint = "enseignant"
+	}
+
+	// VIGILANCE 4 : troncature sûre par runes (jamais au milieu d'un
+	// caractère multi-octets) + marqueur explicite pour l'IA.
+	if runes := []rune(docContent); len(runes) > examPrepQAMaxDocChars {
+		docContent = string(runes[:examPrepQAMaxDocChars]) +
+			"\n\n[Contenu tronqué — le document dépasse la taille du contexte]"
 	}
 
 	system := strings.TrimSpace(`Tu es un tuteur pédagogique expert. Tu aides un ` + roleHint + ` à comprendre le contenu d'un document de cours.

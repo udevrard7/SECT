@@ -4,6 +4,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 
@@ -15,6 +16,11 @@ import (
 	"github.com/udevrard7/sect/backend/internal/storage"
 	"github.com/udevrard7/sect/backend/internal/worker"
 )
+
+// extractionMaxSourceBytes — VIGILANCE 6 (rapport d'audit Phase 1,
+// SECT-PERF-1) : plafond de la lecture R2 pour l'extraction de repli Go.
+// Aligné sur la limite d'upload HTTP (50 Mo, document_handlers.go).
+const extractionMaxSourceBytes = 50 << 20
 
 // DocumentUseCase implémente les cas d'usage des documents.
 type DocumentUseCase struct {
@@ -438,9 +444,28 @@ func (uc *DocumentUseCase) EnsureContenuTexte(ctx context.Context, claims db.Ses
 	if uc.storage == nil || doc.CheminStockage == "" {
 		return doc, nil // rien à tenter
 	}
-	content, err := uc.storage.Download(ctx, doc.CheminStockage)
+	// VIGILANCE 6 (rapport d'audit Phase 1, SECT-PERF-1) : lecture STREAM
+	// bornée au lieu de Download (io.ReadAll interne non borné). Un seul
+	// buffer en RAM, plafonné à la même limite que l'upload (50 Mo) — un
+	// objet anormalement gros est rejeté explicitement au lieu d'épuiser
+	// la mémoire du process API (cette voie ne sert plus qu'au repli Go,
+	// flag USE_RUST_WORKER=false).
+	body, _, _, err := uc.storage.DownloadStream(ctx, doc.CheminStockage)
 	if err != nil {
 		return doc, nil // R2 indisponible → best-effort, pas d'erreur bloquante
+	}
+	content, readErr := io.ReadAll(io.LimitReader(body, extractionMaxSourceBytes+1))
+	_ = body.Close()
+	if readErr != nil {
+		return doc, nil // lecture interrompue → best-effort (inchangé)
+	}
+	if len(content) > extractionMaxSourceBytes {
+		note := "fichier trop volumineux pour l'extraction (> 50 Mo) — dépôt conservé"
+		_ = uc.docRepo.UpdateAnalysis(ctx, id, domain.UpdateAnalysisInput{
+			ErreurAnalyse: &note,
+		})
+		doc.ErreurAnalyse = &note
+		return doc, nil
 	}
 	res := extractTextV2(ctx, doc.NomFichier, content)
 	if !res.Extracted {

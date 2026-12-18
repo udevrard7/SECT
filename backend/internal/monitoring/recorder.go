@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -134,30 +135,64 @@ func (r *Recorder) SetOnCritical(fn func(Event)) {
 }
 
 // worker consomme la queue et écrit les événements en DB.
+//
+// VIGILANCE 7 (rapport d'audit Phase 1, SECT-PERF-1) : écriture PAR BATCH
+// (unnest — patron sampler.go writeBatch) au lieu d'une transaction par
+// événement. Flush sur : lot de 20 plein, tick 2 s (latence max d'écriture),
+// événement CRITICAL (flush immédiat — la latence d'alerte ADR-0011 §6
+// reste inchangée) et shutdown (flush + flushQueue).
 func (r *Recorder) worker() {
 	defer r.wg.Done()
+
+	const batchSize = 20
+	const flushEvery = 2 * time.Second
+
+	batch := make([]Event, 0, batchSize)
+	isCritical := func(evt Event) bool { return evt.Severity() == "CRITICAL" }
+
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		if err := r.writeEvents(batch); err != nil {
+			if r.logger != nil {
+				r.logger.Error("failed to write monitoring events (batch)",
+					"error", err, "count", len(batch))
+			}
+		} else if r.onCritical != nil {
+			// ADR-0011 §6 : hook CRITICAL — appelé en goroutine best-effort
+			// (jamais bloquant, recover silencieux) après INSERT réussi.
+			hook := r.onCritical
+			for _, evt := range batch {
+				if isCritical(evt) {
+					go func(e Event) {
+						defer func() { _ = recover() }()
+						hook(e)
+					}(evt)
+				}
+			}
+		}
+		batch = batch[:0]
+	}
+
+	ticker := time.NewTicker(flushEvery)
+	defer ticker.Stop()
+
 	for {
 		select {
 		case <-r.ctx.Done():
 			// Flush remaining events before shutdown
+			flush()
 			r.flushQueue()
 			return
 		case evt := <-r.queue:
-			if err := r.writeEvent(evt); err != nil {
-				if r.logger != nil {
-					r.logger.Error("failed to write monitoring event",
-						"error", err, "type", evt.Type, "severite", evt.Severite)
-				}
-			} else if evt.Severity() == "CRITICAL" && r.onCritical != nil {
-				// ADR-0011 §6 : hook CRITICAL — appelé en
-				// goroutine best-effort (jamais bloquant,
-				// recover silencieux) après INSERT réussi.
-				hook := r.onCritical
-				go func(e Event) {
-					defer func() { _ = recover() }()
-					hook(e)
-				}(evt)
+			batch = append(batch, evt)
+			// Lot plein OU critique (alerte sans attendre le tick) → flush.
+			if len(batch) >= batchSize || isCritical(evt) {
+				flush()
 			}
+		case <-ticker.C:
+			flush()
 		}
 	}
 }
@@ -165,21 +200,34 @@ func (r *Recorder) worker() {
 // flushQueue vide la queue au shutdown (best-effort, 5s timeout).
 func (r *Recorder) flushQueue() {
 	timeout := time.After(5 * time.Second)
+	batch := make([]Event, 0, 64)
 	for {
 		select {
 		case evt := <-r.queue:
-			_ = r.writeEvent(evt)
+			batch = append(batch, evt)
+			if len(batch) >= 64 {
+				_ = r.writeEvents(batch)
+				batch = batch[:0]
+			}
 		case <-timeout:
+			_ = r.writeEvents(batch)
 			return
 		default:
+			_ = r.writeEvents(batch)
 			return
 		}
 	}
 }
 
-// writeEvent insère un événement dans MonitoringEvent.
-// Utilise claims system-worker (is_system() = true) pour bypass RLS.
-func (r *Recorder) writeEvent(evt Event) error {
+// writeEvents insère un LOT d'événements en UNE requête (unnest) sous
+// claims system-worker (is_system() = true, policy insert_system WITH
+// CHECK(true)). VIGILANCE 7 : remplace writeEvent (1 tx/événement) —
+// mêmes colonnes/sémantiques : NULLIF pour details/source vides, duree
+// optionnelle (*int → NULLIF cast), statut ACTIF, ids « mon-<uuid> ».
+func (r *Recorder) writeEvents(events []Event) error {
+	if len(events) == 0 {
+		return nil
+	}
 	if r.pool == nil {
 		return fmt.Errorf("db pool not initialized")
 	}
@@ -198,16 +246,32 @@ func (r *Recorder) writeEvent(evt Event) error {
 		return fmt.Errorf("set claims: %w", err)
 	}
 
-	id := "mon-" + uuid.NewString()
+	ids := make([]string, len(events))
+	types := make([]string, len(events))
+	severites := make([]string, len(events))
+	messages := make([]string, len(events))
+	details := make([]string, len(events))
+	sources := make([]string, len(events))
+	durees := make([]string, len(events)) // "" → NULL (NULLIF) — duree est *int optionnel
+	for i, evt := range events {
+		ids[i] = "mon-" + uuid.NewString()
+		types[i] = evt.Type
+		severites[i] = evt.Severite
+		messages[i] = evt.Message
+		details[i] = evt.Details
+		sources[i] = evt.Source
+		if evt.Duree != nil {
+			durees[i] = strconv.Itoa(*evt.Duree)
+		}
+	}
+
 	_, err = tx.Exec(ctx, `
                 INSERT INTO "MonitoringEvent" ("id", "type", "severite", "message", "details", "source", "duree", "statut", "createdAt", "updatedAt")
-                VALUES ($1, $2, $3, $4, NULLIF($5, '')::text, NULLIF($6, '')::text, $7, 'ACTIF', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        `,
-		id, evt.Type, evt.Severite, evt.Message,
-		evt.Details, evt.Source, evt.Duree,
-	)
+                SELECT i, t, s, m, NULLIF(d, '')::text, NULLIF(src, '')::text, NULLIF(dur, '')::int, 'ACTIF', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS x(i, t, s, m, d, src, dur)
+        `, ids, types, severites, messages, details, sources, durees)
 	if err != nil {
-		return fmt.Errorf("insert monitoring event: %w", err)
+		return fmt.Errorf("insert monitoring events (batch): %w", err)
 	}
 
 	return tx.Commit(ctx)

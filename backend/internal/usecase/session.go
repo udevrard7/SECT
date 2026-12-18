@@ -321,6 +321,13 @@ func (uc *SessionUseCase) Submit(ctx context.Context, claims db.SessionClaims, s
 	totalPossible := 0.0
 	autoGradableTotal := 0.0
 
+	// VIGILANCE 2 (SECT-PERF-1) : buffer des scores auto-gradés — une
+	// SEULE transaction batch (UpdateReponseScores, unnest) persiste tout
+	// après la boucle, au lieu de ~6 aller-retours par réponse au pic de
+	// soumission de fin d'épreuve (40 réponses → 1 tx au lieu de ~40).
+	scoredReponseIDs := make([]string, 0, len(epreuveQuestions))
+	scoredValues := make([]float64, 0, len(epreuveQuestions))
+
 	// B6-MES-EPREUVES : map pour lookup rapide Type + ReponseCorrecte par questionID
 	gradingMap := make(map[string]domain.QuestionForGrading)
 	for _, qfg := range questionsForGrading {
@@ -386,8 +393,9 @@ func (uc *SessionUseCase) Submit(ctx context.Context, claims db.SessionClaims, s
 			}
 			detail.Score = &score
 			rawScore += score
-			// Persister le score calculé en DB (UpdateReponseScore)
-			_ = uc.sessionRepo.UpdateReponseScore(ctx, rep.ID, score)
+			// Persister le score calculé (bufferisé — batch après boucle)
+			scoredReponseIDs = append(scoredReponseIDs, rep.ID)
+			scoredValues = append(scoredValues, score)
 		} else {
 			// Pas répondu → score 0, pas pending
 			detail.Score = nil
@@ -397,6 +405,16 @@ func (uc *SessionUseCase) Submit(ctx context.Context, claims db.SessionClaims, s
 
 		totalPossible += eq.Bareme
 		details = append(details, detail)
+	}
+
+	// VIGILANCE 2 (suite) : batch unique des scores auto-gradés. Même
+	// tolérance aux erreurs que l'ancien `_ =` par réponse (non bloquant
+	// pour le submit), mais UNE transaction au lieu de N.
+	if len(scoredReponseIDs) > 0 {
+		if err := uc.sessionRepo.UpdateReponseScores(ctx, scoredReponseIDs, scoredValues); err != nil {
+			slog.Error("Submit: batch UpdateReponseScores échoué (non bloquant)",
+				"sessionID", sessionID, "count", len(scoredReponseIDs), "error", err)
+		}
 	}
 
 	if totalPossible == 0 {

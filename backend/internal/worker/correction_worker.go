@@ -3,13 +3,16 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/udevrard7/sect/backend/internal/ai"
+	"github.com/udevrard7/sect/backend/internal/db"
 )
 
 // IA-CORRECTION-1 : Worker asynchrone pour la correction IA des QRC/CODE.
@@ -60,6 +63,135 @@ func (w *CorrectionWorker) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// correctionQueueJob — un job 'correction.grade' claimé (file durable).
+type correctionQueueJob struct {
+	id           string
+	reponseID    string
+	sessionID    string
+	questionID   string
+	enseignantID string
+}
+
+// StartJobsConsumer — SECT-PERF-1 : consommation de la file DURABLE
+// 'correction.grade' (jobs, migration 000144) — durabilité des corrections
+// IA (rapport d'audit Phase 1 : suppression du drop silencieux de
+// CorrectionQueue). Miroir exact du consommateur 'document.analyze'
+// (doc_analyzer_worker.go, prouvé en prod SECT-RUST-WORKER-2) : claim TYPÉ
+// FOR UPDATE SKIP LOCKED, attempts+1, verrou lockedAt/lockedBy, finalize
+// done. TOUJOURS actif (draine les jobs résiduels même après retour
+// arrière USE_JOBS_CORRECTION=false) ; n'existe pour Rust que jamais :
+// RUST_HANDLED_TYPES exclut correction.grade (claims typés).
+func (w *CorrectionWorker) StartJobsConsumer(ctx context.Context) {
+	w.logger.Info("Correction IA jobs consumer started (correction.grade, tick 30s adaptatif)")
+
+	go func() {
+		ticker := newAdaptiveTicker("correction-jobs", 30*time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				w.logger.Info("Correction IA jobs consumer stopping...")
+				return
+			case <-ticker.C:
+				w.drainCorrectionJobs(ctx)
+			}
+		}
+	}()
+}
+
+// drainCorrectionJobs vide la file en rafale (tant qu'il y a du travail).
+func (w *CorrectionWorker) drainCorrectionJobs(ctx context.Context) {
+	for {
+		job, err := w.claimCorrectionJob(ctx)
+		if err != nil {
+			w.logger.Error("correction jobs consumer: claim failed", "error", err)
+			return
+		}
+		if job == nil {
+			return // file vide
+		}
+		w.logger.Info("Correction IA: job 'correction.grade' claimé",
+			"jobId", job.id, "reponseId", job.reponseID)
+		// L'exécution reste la voie éprouvée du canal : processCorrectionJob
+		// gère ses propres échecs métier (markReponseError → Reponse.statutIA)
+		// — les échecs sont portés par le domaine, le job passe à done
+		// (même convention que document.analyze).
+		w.processCorrectionJob(ctx, CorrectionJob{
+			ReponseID:    job.reponseID,
+			SessionID:    job.sessionID,
+			QuestionID:   job.questionID,
+			EnseignantID: job.enseignantID,
+		})
+		if err := w.finalizeCorrectionJob(ctx, job.id); err != nil {
+			w.logger.Error("correction jobs consumer: finalize failed",
+				"jobId", job.id, "error", err)
+			return
+		}
+		w.logger.Info("Correction IA: job 'correction.grade' → done",
+			"jobId", job.id, "reponseId", job.reponseID)
+	}
+}
+
+// claimCorrectionJob — claim atomique d'un job 'correction.grade' pending
+// arrivé à échéance (miroir exact du claim doc_analyzer/worker Rust :
+// FOR UPDATE SKIP LOCKED, attempts+1, verrou lockedAt/lockedBy).
+func (w *CorrectionWorker) claimCorrectionJob(ctx context.Context) (*correctionQueueJob, error) {
+	var job correctionQueueJob
+	err := db.WithSystemTx(ctx, w.dbPool, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
+                        UPDATE "jobs" SET
+                                "status" = 'processing',
+                                "attempts" = "attempts" + 1,
+                                "lockedAt" = CURRENT_TIMESTAMP,
+                                "lockedBy" = 'sect-api/correction',
+                                "startedAt" = CURRENT_TIMESTAMP,
+                                "updatedAt" = CURRENT_TIMESTAMP
+                        WHERE "id" = (
+                                SELECT "id" FROM "jobs"
+                                WHERE "status" = 'pending'
+                                  AND "type" = 'correction.grade'
+                                  AND "runAfter" <= CURRENT_TIMESTAMP
+                                ORDER BY "priority" ASC, "createdAt" ASC
+                                LIMIT 1
+                                FOR UPDATE SKIP LOCKED
+                        )
+                        RETURNING "id",
+                                "payload"->>'reponseId',
+                                "payload"->>'sessionId',
+                                "payload"->>'questionId',
+                                "payload"->>'enseignantId'
+                `)
+		if err := row.Scan(&job.id, &job.reponseID, &job.sessionID, &job.questionID, &job.enseignantID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				job = correctionQueueJob{} // file vide — cas nominal
+				return nil
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if job.id == "" {
+		return nil, nil
+	}
+	return &job, nil
+}
+
+// finalizeCorrectionJob — 'done' + horodatage (les échecs métier sont
+// portés par la Reponse — cf. processCorrectionJob/markReponseError).
+func (w *CorrectionWorker) finalizeCorrectionJob(ctx context.Context, jobID string) error {
+	return db.WithSystemTx(ctx, w.dbPool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+                        UPDATE "jobs" SET "status" = 'done', "finishedAt" = CURRENT_TIMESTAMP,
+                                "lastError" = NULL, "updatedAt" = CURRENT_TIMESTAMP
+                        WHERE "id" = $1
+                `, jobID)
+		return err
+	})
 }
 
 // processCorrectionJob corrige une réponse via l'IA.

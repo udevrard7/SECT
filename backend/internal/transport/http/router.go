@@ -79,6 +79,11 @@ type Server struct {
 	// canaux d'alerting externe (setter WithAlertingConfig).
 	monSampler  *monitoring.RequestSampler
 	alertingCfg monitoring.AlertingConfig
+	// SECT-PERF-1 (vigilance 5 + durabilité corrections, rapport d'audit
+	// Phase 1) : file DURABLE jobs 'correction.grade' (flag USE_JOBS_CORRECTION).
+	// false (défaut) → CorrectionQueue canal Go inchangée. Injecté via
+	// WithJobsCorrection (pattern setter, cf. USE_RUST_WORKER côté usecase).
+	useJobsCorrection bool
 	// SECT-DEMO-REQUEST : mailer pour l'envoi d'emails depuis les handlers
 	// (demande de démo B2B, etc.) + URL publique du frontend.
 	mailer     mailer.Mailer
@@ -223,6 +228,15 @@ func (s *Server) WithEnvironment(env string) *Server {
 // → channels pour que l'UI indique quoi configurer). Pattern setter.
 func (s *Server) WithAlertingConfig(cfg monitoring.AlertingConfig) *Server {
 	s.alertingCfg = cfg
+	return s
+}
+
+// WithJobsCorrection — SECT-PERF-1 : bascule l'insertion des corrections
+// IA vers la file DURABLE jobs 'correction.grade' (l'exécution reste Go).
+// Retour arrière : USE_JOBS_CORRECTION=false + restart (le consommateur
+// draine la file résiduelle). Pattern setter.
+func (s *Server) WithJobsCorrection(v bool) *Server {
+	s.useJobsCorrection = v
 	return s
 }
 

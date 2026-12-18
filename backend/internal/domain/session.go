@@ -254,6 +254,9 @@ type SessionRepository interface {
 	BatchFlushSessions(ctx context.Context, sessions []BatchFlushItem) error
 	GetReponses(ctx context.Context, sessionID string) ([]Reponse, error)
 	UpdateReponseScore(ctx context.Context, reponseID string, score float64) error
+	// UpdateReponseScores — batch du Submit (VIGILANCE 2 SECT-PERF-1) :
+	// une seule transaction (unnest) au lieu de N appels individuels.
+	UpdateReponseScores(ctx context.Context, reponseIDs []string, scores []float64) error
 	AddAlerte(ctx context.Context, sessionID string, penalite float64, alerte AlerteInput) error
 }
 
