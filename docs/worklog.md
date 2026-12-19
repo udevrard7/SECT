@@ -9712,3 +9712,32 @@ MarkReviewed (révision SRS manuelle, même bug, jamais fonctionné).
 **Statut : les trois maillons flashcards/SRS (création, listage,
 révision) et le cycle entraînement complet (génération → consultation →
 validation → SRS) sont fonctionnels en prod pour la première fois.**
+
+## DB-SYNC-146-148 — réalignement migrations Neon prod : 145 → 148, dédrift 000148 (19 décembre 2026)
+
+**Agent** : GLM-5.3-Flash (OpenCode — session tuteur/assistant)
+
+**Work Log** :
+- **Diagnostic drift** : `schema_migrations` = 145 alors que le repo contient
+  148 migrations. Cause : 000148 avait été appliquée manuellement (pendant le
+  debug nocturne EXAM-PREP) sans bookkeeping golang-migrate — colonne
+  `ReviewItem.flashcardId`, FK `ReviewItem_flashcardId_fkey`, index
+  `ReviewItem_userId_flashcardId_key` + `ReviewItem_flashcardId_idx` et
+  backfill seed (12 lignes `rfb_seedflash_*`) déjà présents ; 000146/000147
+  (policies RLS) non appliquées.
+- **Application** : `migrate up` → 000146 ✅ (1,5 s), 000147 ✅ (3,1 s),
+  000148 ❌ (`column "flashcardId" already exists`) → état `148 dirty`.
+- **Complétion idempotente** : le schéma réel était déjà conforme au DDL de
+  000148 ; backfill 1 sans objet (flashcard 551499b0 supprimée pendant l'E2E
+  03:00 — DELETE → 204, cohérent) ; aucune écriture nécessaire.
+  `migrate force 148` → bookkeeping réaligné, dirty=false.
+- **Vérification post** : version 148 (propre) ; policies
+  `Flashcard_modify`/`Flashcard_select`/`Question_select` recréées avec
+  branche `is_etudiant()` ; 12 ReviewItems flashcard (seed).
+
+**Stage Summary** : la base Neon de prod est de nouveau synchronisée avec le
+code (148/148). Les fixes RLS étudiants (création de flashcards 000146,
+visibilité des questions d'entraînement 000147) sont actifs ; la FK
+ReviewItem↔Flashcard (000148) est désormais bookkeepée. Règle rappelée :
+toute évolution de schéma passe par golang-migrate — jamais d'ALTER manuel
+sur prod, sinon drift + état dirty.
