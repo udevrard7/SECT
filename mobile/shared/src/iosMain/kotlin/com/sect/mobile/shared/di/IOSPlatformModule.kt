@@ -12,6 +12,8 @@ import com.sect.mobile.shared.network.upload.IdentityPhotoService
 import com.sect.mobile.shared.network.upload.IOSIdentityPhotoService
 import com.sect.mobile.shared.network.upload.IOSR2UploadService
 import com.sect.mobile.shared.network.upload.R2UploadService
+import com.sect.mobile.shared.offline.IOSOfflineQueueService
+import com.sect.mobile.shared.offline.OfflineQueueService
 import com.sect.mobile.shared.platform.BiometricAuth
 import com.sect.mobile.shared.platform.HttpClientFactory
 import com.sect.mobile.shared.platform.IOSBiometricAuth
@@ -64,6 +66,9 @@ val iosPlatformModule = module {
 
     // SECT-MOBILE-UPLOAD-1 : service d'upload vers Cloudflare R2 (iOS)
     single<R2UploadService> { IOSR2UploadService() }
+
+    // SECT-MOBILE-OFFLINE-1 : file d'attente hors-ligne (iOS, UserDefaults)
+    single<OfflineQueueService> { IOSOfflineQueueService() }
 
     // SECT-MOBILE-PROCTORING-1 : service de capture photo d'identité (iOS)
     // Nécessite un UIViewController — fournie via factory depuis l'UI (SECTApp).

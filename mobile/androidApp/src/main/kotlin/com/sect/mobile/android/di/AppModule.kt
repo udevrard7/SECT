@@ -11,6 +11,8 @@ import com.sect.mobile.shared.network.api.AuthApi
 import com.sect.mobile.shared.notification.PushSubscriptionManager
 import com.sect.mobile.shared.network.upload.AndroidR2UploadService
 import com.sect.mobile.shared.network.upload.R2UploadService
+import com.sect.mobile.shared.offline.AndroidOfflineQueueService
+import com.sect.mobile.shared.offline.OfflineQueueService
 import com.sect.mobile.shared.platform.AndroidBiometricAuth
 import com.sect.mobile.shared.platform.AndroidHttpClientFactory
 import com.sect.mobile.shared.platform.AndroidNotificationService
@@ -63,6 +65,9 @@ val appModule = module {
 
     // SECT-MOBILE-UPLOAD-1 : service d'upload vers Cloudflare R2 (Android)
     single<R2UploadService> { AndroidR2UploadService() }
+
+    // SECT-MOBILE-OFFLINE-1 : file d'attente hors-ligne (Android, DataStore)
+    single<OfflineQueueService> { AndroidOfflineQueueService(androidContext()) }
 
     // SECT-MOBILE-PROCTORING-1 : service de capture photo d'identité (Android)
     // Nécessite une Activity — fournie via factory depuis l'UI (MainActivity).
