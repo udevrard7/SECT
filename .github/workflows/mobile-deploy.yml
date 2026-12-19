@@ -1,0 +1,423 @@
+# ──────────────────────────────────────────────────────────────────────
+# SECT Mobile — Déploiement continu sur les Stores (GitHub Actions)
+#
+# Déclenchement :
+#   - push d'un tag v* (ex: git tag v1.0.0 && git push --tags)
+#   - workflow_dispatch (déclenchement manuel avec options)
+#
+# Flux :
+#   Code → GitHub Actions → Build Android APK + iOS IPA → Déploiement Stores
+#
+# Secrets requis (configurés dans GitHub Settings → Secrets and variables → Actions) :
+#   ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+#   PLAY_STORE_JSON_KEY_FILE (ou PLAY_STORE_JSON_KEY_BASE64)
+#   APPLE_CERT_B64, APPLE_CERT_PASSWORD, APPLE_PROVISION_PROFILE_B64, APPLE_PROVISION_UUID
+#   APP_STORE_CONNECT_API_KEY_ID, APP_STORE_CONNECT_API_ISSUER_ID, APP_STORE_CONNECT_API_KEY_BASE64
+# ──────────────────────────────────────────────────────────────────────
+
+name: SECT Mobile — Déploiement Stores
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (ex: 1.0.0)'
+        required: true
+      track:
+        description: 'Track Android (internal, beta, production)'
+        required: false
+        default: 'internal'
+      platform:
+        description: 'Plateforme à déployer (android, ios, all)'
+        required: false
+        default: 'all'
+
+env:
+  JAVA_VERSION: '17'
+  JAVA_DISTRIBUTION: 'temurin'
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────────
+  # Build Android APK Release
+  # ──────────────────────────────────────────────────────────────────────
+  build-android:
+    name: 🤖 Build Android APK Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ☕ Setup JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+
+      - name: 🐘 Setup Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      # ── Déployer google-services.json (Firebase) ──
+      - name: 🔑 Déployer google-services.json
+        env:
+          GS_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -n "$GS_JSON_B64" ]; then
+            echo "$GS_JSON_B64" | base64 -d > androidApp/google-services.json
+            echo "✅ google-services.json déployé"
+          else
+            echo "⚠️ GOOGLE_SERVICES_JSON_B64 absent — fichier factice utilisé"
+            cat > androidApp/google-services.json <<'EOF'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "sect-ci-dummy",
+              "storage_bucket": "sect-ci-dummy.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+                  "android_client_info": {
+                    "package_name": "com.ftci.sect"
+                  }
+                },
+                "oauth_client": [],
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyDUMMYKEYDUMMYKEYDUMMYKEYDUMMYKEY"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+          fi
+
+      # ── Déployer le keystore release ──
+      - name: 🔐 Déployer keystore release
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > androidApp/sect-release.jks
+            echo "✅ Keystore déployé"
+          else
+            echo "❌ ANDROID_KEYSTORE_B64 absent — impossible de signer un release APK"
+            exit 1
+          fi
+
+      # ── Créer keystore.properties ──
+      - name: 📝 Créer keystore.properties
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            cat > keystore.properties <<EOF
+          storeFile=sect-release.jks
+          storePassword=$KS_PASS
+          keyAlias=$KS_ALIAS
+          keyPassword=$KEY_PASS
+          EOF
+            echo "✅ keystore.properties créé"
+          else
+            echo "❌ Secrets keystore absents — release non signé"
+            exit 1
+          fi
+
+      # ── Build APK release ──
+      - name: 🏗️ Build APK Release
+        run: ./gradlew :androidApp:assembleRelease --no-daemon
+
+      # ── Vérifier l'APK ──
+      - name: 📊 Vérifier l'APK
+        run: |
+          APK=$(find androidApp/build/outputs/apk/release -name "*.apk" | head -1)
+          if [ -z "$APK" ]; then
+            echo "❌ Aucun APK trouvé"
+            exit 1
+          fi
+          SIZE=$(du -h "$APK" | cut -f1)
+          echo "📱 APK: $(basename $APK) ($SIZE)"
+          echo "APK_PATH=$APK" >> $GITHUB_ENV
+
+      # ── Uploader l'APK comme artefact ──
+      - name: 📦 Uploader l'APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sect-android-apk
+          path: ${{ env.APK_PATH }}
+          retention-days: 90
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Build iOS IPA Release
+  # ──────────────────────────────────────────────────────────────────────
+  build-ios:
+    name: 🍎 Build iOS IPA Release
+    runs-on: macos-14
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ☕ Setup JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+
+      - name: 🐘 Setup Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      - name: 🍎 Sélectionner Xcode
+        run: sudo xcode-select -s "$(xcode-select -p)" && xcodebuild -version
+
+      # ── Déployer GoogleService-Info.plist ──
+      - name: 🔑 Déployer GoogleService-Info.plist
+        env:
+          GS_PLIST_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_B64 }}
+        run: |
+          if [ -n "$GS_PLIST_B64" ]; then
+            echo "$GS_PLIST_B64" | base64 -d > iosApp/iosApp/GoogleService-Info.plist
+            echo "✅ GoogleService-Info.plist déployé"
+          else
+            echo "⚠️ GOOGLE_SERVICE_INFO_PLIST_B64 absent — push notifications non fonctionnelles"
+          fi
+
+      # ── Installer le certificat Apple ──
+      - name: 🔐 Installer le certificat Apple
+        env:
+          APPLE_CERT_B64: ${{ secrets.APPLE_CERT_B64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          if [ -n "$APPLE_CERT_B64" ] && [ -n "$APPLE_CERT_PASSWORD" ]; then
+            KEYCHAIN=sect-build.keychain
+            security create-keychain -p actions $KEYCHAIN
+            security default-keychain -s $KEYCHAIN
+            security unlock-keychain -p actions $KEYCHAIN
+            CERT_PATH=$RUNNER_TEMP/sect.p12
+            echo "$APPLE_CERT_B64" | base64 -d > $CERT_PATH
+            security import $CERT_PATH -P "$APPLE_CERT_PASSWORD" \
+              -A -t cert -f pkcs12 -k $KEYCHAIN
+            security set-key-partition-list -S apple-tool:,apple: -k actions $KEYCHAIN
+            echo "✅ Certificat Apple installé"
+          else
+            echo "⚠️ Certificats Apple absents — build simulateur uniquement"
+          fi
+
+      # ── Installer le profil de provisioning ──
+      - name: 🔐 Installer le profil de provisioning
+        env:
+          APPLE_PROVISION_PROFILE_B64: ${{ secrets.APPLE_PROVISION_PROFILE_B64 }}
+        run: |
+          if [ -n "$APPLE_PROVISION_PROFILE_B64" ]; then
+            PP_DIR=~/Library/MobileDevice/Provisioning\ Profiles
+            mkdir -p "$PP_DIR"
+            echo "$APPLE_PROVISION_PROFILE_B64" | base64 -d > "$PP_DIR/sect.mobileprovision"
+            echo "✅ Profil de provisioning installé"
+          else
+            echo "⚠️ Profil de provisioning absent — build simulateur uniquement"
+          fi
+
+      # ── Build le framework partagé (iOS device) ──
+      - name: 🏗️ Compiler Shared.framework (iOS device)
+        run: ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-daemon
+
+      # ── Archiver l'app iOS ──
+      - name: 🏗️ Archiver l'app iOS
+        env:
+          APPLE_PROVISION_UUID: ${{ secrets.APPLE_PROVISION_UUID }}
+        run: |
+          cd iosApp
+          set -o pipefail
+          xcodebuild archive \
+            -project iosApp.xcodeproj \
+            -scheme iosApp \
+            -sdk iphoneos \
+            -archivePath build/SECT.xcarchive \
+            -configuration Release \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="$APPLE_PROVISION_UUID" \
+            | xcpretty
+
+      # ── Exporter l'IPA ──
+      - name: 📦 Exporter l'IPA
+        run: |
+          cd iosApp
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath build/SECT.xcarchive \
+            -exportPath build/ipa \
+            -exportOptionsPlist ExportOptions.plist \
+            | xcpretty
+
+      # ── Vérifier l'IPA ──
+      - name: 📊 Vérifier l'IPA
+        run: |
+          IPA=$(find iosApp/build/ipa -name "*.ipa" | head -1)
+          if [ -z "$IPA" ]; then
+            echo "❌ Aucun IPA trouvé"
+            exit 1
+          fi
+          SIZE=$(du -h "$IPA" | cut -f1)
+          echo "📱 IPA: $(basename $IPA) ($SIZE)"
+          echo "IPA_PATH=$IPA" >> $GITHUB_ENV
+
+      # ── Uploader l'IPA comme artefact ──
+      - name: 📦 Uploader l'IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sect-ios-ipa
+          path: ${{ env.IPA_PATH }}
+          retention-days: 90
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Déployer Android sur Google Play Store
+  # ──────────────────────────────────────────────────────────────────────
+  deploy-android:
+    name: 📱 Déployer Android sur Play Store
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: build-android
+    if: github.event.inputs.platform == 'all' || github.event.inputs.platform == 'android' || startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: 📥 Télécharger l'APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sect-android-apk
+          path: release/
+
+      - name: 🚀 Déployer sur Google Play Store
+        env:
+          PLAY_STORE_JSON_KEY_BASE64: ${{ secrets.PLAY_STORE_JSON_KEY_BASE64 }}
+        run: |
+          APK=$(find release -name "*.apk" | head -1)
+          if [ -z "$APK" ]; then
+            echo "❌ Aucun APK trouvé"
+            exit 1
+          fi
+
+          # Décoder le fichier de clé de service Google Play
+          if [ -n "$PLAY_STORE_JSON_KEY_BASE64" ]; then
+            echo "$PLAY_STORE_JSON_KEY_BASE64" | base64 -d > /tmp/play-store-key.json
+            export PLAY_STORE_JSON_KEY_FILE="/tmp/play-store-key.json"
+          else
+            echo "❌ PLAY_STORE_JSON_KEY_BASE64 absent — impossible de déployer sur Play Store"
+            exit 1
+          fi
+
+          # Déterminer le track
+          TRACK="${{ github.event.inputs.track }}"
+          if [ -z "$TRACK" ]; then
+            TRACK="internal"
+          fi
+
+          echo "📦 Déploiement sur le track: $TRACK"
+          echo "📱 APK: $APK"
+
+          # Installer fastlane (Ruby)
+          gem install fastlane
+          bundle config set --local path 'vendor/bundle'
+          bundle install
+          bundle exec fastlane android deploy_${TRACK} \
+            apk:"$APK"
+
+      - name: ✅ Déploiement Android terminé
+        run: echo "✅ APK déployé sur Google Play Store (track: ${{ github.event.inputs.track || 'internal' }})"
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Déployer iOS sur TestFlight / App Store
+  # ──────────────────────────────────────────────────────────────────────
+  deploy-ios:
+    name: 📱 Déployer iOS sur TestFlight
+    runs-on: macos-14
+    timeout-minutes: 15
+    needs: build-ios
+    if: github.event.inputs.platform == 'all' || github.event.inputs.platform == 'ios' || startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: 📥 Télécharger l'IPA
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sect-ios-ipa
+          path: release/
+
+      - name: 🚀 Déployer sur TestFlight
+        env:
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          IPA=$(find release -name "*.ipa" | head -1)
+          if [ -z "$IPA" ]; then
+            echo "❌ Aucun IPA trouvé"
+            exit 1
+          fi
+
+          # Décoder la clé API App Store Connect
+          if [ -n "$APP_STORE_CONNECT_API_KEY_BASE64" ]; then
+            echo "$APP_STORE_CONNECT_API_KEY_BASE64" | base64 -d > /tmp/app-store-connect-key.p8
+            export APP_STORE_CONNECT_API_KEY_FILE="/tmp/app-store-connect-key.p8"
+          else
+            echo "❌ APP_STORE_CONNECT_API_KEY_BASE64 absent — impossible de déployer sur TestFlight"
+            exit 1
+          fi
+
+          export IPA_PATH="$IPA"
+
+          echo "📦 Déploiement sur TestFlight"
+          echo "📱 IPA: $IPA"
+
+          # Installer fastlane (Ruby)
+          gem install fastlane
+          bundle config set --local path 'vendor/bundle'
+          bundle install
+          bundle exec fastlane ios deploy_testflight
+
+      - name: ✅ Déploiement iOS terminé
+        run: echo "✅ IPA déployé sur TestFlight"
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Résumé
+  # ──────────────────────────────────────────────────────────────────────
+  summary:
+    name: 📋 Résumé du déploiement
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [build-android, build-ios, deploy-android, deploy-ios]
+    if: always()
+
+    steps:
+      - name: 📊 Générer le résumé
+        run: |
+          echo "## 🚀 SECT Mobile — Déploiement Stores" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Statut |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| 🤖 Build Android | ${{ needs.build-android.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🍎 Build iOS | ${{ needs.build-ios.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 📱 Déploy Android | ${{ needs.deploy-android.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 📱 Déploy iOS | ${{ needs.deploy-ios.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 📦 Artefacts" >> $GITHUB_STEP_SUMMARY
+          echo "- \`sect-android-apk\` — APK signé (Android)" >> $GITHUB_STEP_SUMMARY
+          echo "- \`sect-ios-ipa\` — IPA signé (iOS)" >> $GITHUB_STEP_SUMMARY

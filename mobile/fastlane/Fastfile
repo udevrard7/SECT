@@ -66,16 +66,15 @@ platform :android do
   # ── Lane : Déploiement track interne (testeurs) ──
   desc "Déployer l'APK sur le track 'interne' du Google Play Store"
   lane :deploy_internal do |options|
-    # Build release si l'APK n'existe pas
-    apk_path = options[:apk] || find_apk_path
+    apk_path = options[:apk] || ENV["APK_PATH"] || find_apk_path
     UI.user_error!("APK introuvable : #{apk_path}") unless File.exist?(apk_path)
 
     upload_to_play_store(
       package_name: "com.ftci.sect",
       apk: apk_path,
       track: "internal",
-      release_status: "completed",      # Publié immédiatement aux testeurs internes
-      json_key_file: options[:json_key_file] || ENV["PLAY_STORE_JSON_KEY_FILE"],
+      release_status: "completed",
+      json_key_file: ENV["PLAY_STORE_JSON_KEY_FILE"],
       skip_upload_metadata: false,
       skip_upload_images: true,
       skip_upload_screenshots: true
@@ -85,7 +84,7 @@ platform :android do
   # ── Lane : Déploiement production ──
   desc "Déployer l'APK sur le track 'production' du Google Play Store"
   lane :deploy_production do |options|
-    apk_path = options[:apk] || find_apk_path
+    apk_path = options[:apk] || ENV["APK_PATH"] || find_apk_path
     UI.user_error!("APK introuvable : #{apk_path}") unless File.exist?(apk_path)
 
     upload_to_play_store(
@@ -93,7 +92,7 @@ platform :android do
       apk: apk_path,
       track: "production",
       release_status: "completed",
-      json_key_file: options[:json_key_file] || ENV["PLAY_STORE_JSON_KEY_FILE"],
+      json_key_file: ENV["PLAY_STORE_JSON_KEY_FILE"],
       skip_upload_metadata: false,
       skip_upload_images: true,
       skip_upload_screenshots: true
@@ -103,7 +102,7 @@ platform :android do
   # ── Lane : Déploiement bêta (track beta) ──
   desc "Déployer l'APK sur le track 'beta' du Google Play Store"
   lane :deploy_beta do |options|
-    apk_path = options[:apk] || find_apk_path
+    apk_path = options[:apk] || ENV["APK_PATH"] || find_apk_path
     UI.user_error!("APK introuvable : #{apk_path}") unless File.exist?(apk_path)
 
     upload_to_play_store(
@@ -111,7 +110,7 @@ platform :android do
       apk: apk_path,
       track: "beta",
       release_status: "completed",
-      json_key_file: options[:json_key_file] || ENV["PLAY_STORE_JSON_KEY_FILE"]
+      json_key_file: ENV["PLAY_STORE_JSON_KEY_FILE"]
     )
   end
 
@@ -186,7 +185,7 @@ platform :ios do
   # ── Lane : Déploiement TestFlight ──
   desc "Déployer l'IPA sur TestFlight (testeurs externes)"
   lane :deploy_testflight do |options|
-    ipa_path = options[:ipa] || find_ipa_path
+    ipa_path = options[:ipa] || ENV["IPA_PATH"] || find_ipa_path
     UI.user_error!("IPA introuvable : #{ipa_path}") unless File.exist?(ipa_path)
 
     upload_to_testflight(

@@ -1,0 +1,28 @@
+# SECT Mobile — Screengrab Configuration (Android)
+# Captures d'écran automatisées pour le Google Play Store
+#
+# Utilisation :
+#   bundle exec fastlane android screengrab
+
+app_package_name "com.ftci.sect"
+app_name "SECT"
+
+# Locales pour les captures d'écran
+locales ["fr-FR", "en-US"]
+
+# Émetteur de Cleary (clearé avant chaque génération)
+clear_previous_screenshots true
+
+# Chemin de sortie pour les captures d'écran
+output_directory "./fastlane/screenshots/android"
+
+# Tests d'interface qui génèrent les captures
+# Les tests sont dans androidApp/src/androidTest/
+tests_dir "./androidApp/src/androidTest"
+
+# Types d'appareils à utiliser (pour les captures sur emulator)
+device_type "phone"
+locales_to_use ["fr-FR", "en-US"]
+
+# Écrans à capturer
+# Chaque test doit appeler Screengrab.capture("nom_ecran")

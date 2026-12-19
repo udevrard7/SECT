@@ -1,0 +1,36 @@
+# SECT Mobile — Snapshot Configuration (iOS)
+# Captures d'écran automatisées pour l'App Store
+#
+# Utilisation :
+#   bundle exec fastlane ios snapshot
+
+apps([
+  "com.ftci.sect"
+])
+
+devices([
+  "iPhone 16",
+  "iPhone 16 Pro",
+  "iPad Pro (11-inch) (M4)"
+])
+
+languages([
+  "fr-FR",
+  "en-US"
+])
+
+output_directory "./fastlane/screenshots/ios"
+
+clear_previous_screenshots true
+
+# Chemin vers l'application .app à tester
+#app "./iosApp/build/Build/Products/Debug-iphonesimulator/SECT.app"
+
+# Scheme Xcode
+#scheme "iosApp"
+
+# Configuration
+#configuration "Debug"
+
+# Écrans à capturer (définis dans les tests XCTest iOS)
+# Chaque test doit appeler snapshot("nom_ecran")
