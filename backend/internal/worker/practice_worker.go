@@ -249,14 +249,21 @@ Règles :
 	if diff == "" {
 		diff = "MOYEN"
 	}
+	// EXAM-PREP-PRACTICE-MIXTE : difficulté mixte (défaut frontend) →
+	// consigne de répartition variée ; parsePracticeResponse valide
+	// ensuite chaque difficulté retournée par l'IA contre l'enum.
+	diffInstr := "Difficulté visée : " + diff
+	if diff == "MIXTE" {
+		diffInstr = "Difficulté visée : variée — répartis les questions entre FACILE, MOYEN, DIFFICILE et EXPERT"
+	}
 
 	user := fmt.Sprintf(`%s
 
-Difficulté visée : %s
+%s
 
 Contenu du document source :
 %s
-`, typeInstr, strings.ToUpper(diff), docContent)
+`, typeInstr, diffInstr, docContent)
 
 	return []ChatMessage{
 		{Role: "system", Content: system},

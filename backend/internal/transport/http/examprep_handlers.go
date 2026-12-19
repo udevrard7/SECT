@@ -443,9 +443,22 @@ func (s *Server) examPrepGeneratePractice(w http.ResponseWriter, r *http.Request
 	// retourne immédiatement (200 PRET) sans générer de nouvelles questions
 	// via l'IA. Le premier étudiant paie le coût IA, les suivants obtiennent
 	// les questions instantanément.
-	diff := domain.Difficulte(strings.ToUpper(body.Config.Difficulte))
-	if diff == "" {
-		diff = domain.DifficulteMoyen
+	//
+	// EXAM-PREP-PRACTICE-MIXTE : « MIXTE » (difficulté mixte — défaut du
+	// frontend) n'est PAS une valeur de l'enum Postgres "Difficulte"
+	// (FACILE/MOYEN/DIFFICILE/EXPERT). Injecté tel quel dans un WHERE
+	// "difficulte" = $1, il levait « invalid input value for enum
+	// "Difficulte": "MIXTE" » (22P02) → « erreur interne » à chaque
+	// génération avec la difficulté par défaut. Toute valeur hors enum
+	// (dont MIXTE) signifie désormais : AUCUN filtre SQL, prompt IA à
+	// difficulté variée.
+	rawDiff := strings.ToUpper(strings.TrimSpace(body.Config.Difficulte))
+	diff := domain.Difficulte(rawDiff)
+	switch diff {
+	case domain.DifficulteFacile, domain.DifficulteMoyen, domain.DifficulteDifficile, domain.DifficulteExpert:
+		// Difficulté explicite valide → filtre SQL + prompt ciblé.
+	default:
+		diff = "MIXTE" // répartition variée, aucun filtre SQL
 	}
 
 	var chapterPtr *string
@@ -453,7 +466,7 @@ func (s *Server) examPrepGeneratePractice(w http.ResponseWriter, r *http.Request
 		chapterPtr = &body.Config.ChapterID
 	}
 	var diffPtr *string
-	if diff != "" {
+	if diff != "MIXTE" {
 		s := string(diff)
 		diffPtr = &s
 	}
