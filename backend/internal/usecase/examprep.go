@@ -504,9 +504,14 @@ func (uc *ExamPrepUseCase) CreateFlashcard(ctx context.Context, claims db.Sessio
 	}
 
 	// Best-effort : si la création du ReviewItem échoue, la flashcard existe
-	// déjà mais ne sera pas dans la file SRS. On ne fait pas échouer l'opération
-	// (la flashcard est quand même utilisable via l'onglet Flashcards).
-	_ = uc.repo.CreateFlashcardReviewItem(ctx, claims.UserID, f.ID, input.ChapterID)
+	// déjà mais ne sera pas dans la file SRS (et — bug de lancement corrigé par
+	// 000148 — sera INVISIBLE dans l'onglet, la liste joint ReviewItem). On ne
+	// fait pas échouer la création, mais l'échec est désormais JOURNALISÉ : un
+	// SRS silencieusement absent est un bug à remonter, pas un détail.
+	if err := uc.repo.CreateFlashcardReviewItem(ctx, claims.UserID, f.ID, input.ChapterID); err != nil {
+		slog.Error("flashcard SRS init échoué (best-effort — flashcard créée)",
+			"error", err.Error(), "userId", claims.UserID, "flashcardId", f.ID)
+	}
 
 	return f, nil
 }

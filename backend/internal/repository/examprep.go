@@ -3,7 +3,9 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -866,6 +868,22 @@ func (r *ExamPrepRepository) SubmitPractice(ctx context.Context, userID string, 
 		p = attempt
 
 		// ── SRS automatique : upsert ReviewItem ────────────────────────────────
+		//
+		// SUBMIT-SRS-SAVEPOINT (fix « commit unexpectedly resulted in
+		// rollback », 19/12) : le SRS est best-effort, mais l'ancienne
+		// implémentation avalait les erreurs (`_ = err`) SANS restaurer
+		// la transaction — en PostgreSQL, une instruction échouée ABORTE
+		// la transaction : le COMMIT suivant échouait à son tour
+		// (« commit unexpectedly resulted in rollback ») et la tentative
+		// était PERDUE — l'étudiant ne pouvait valider AUCUNE réponse.
+		// Le SAVEPOINT rend le best-effort réel : en cas d'échec du SRS,
+		// ROLLBACK TO SAVEPOINT restaure une transaction saine, la
+		// tentative est commise, et l'erreur est JOURNALISÉE (plus jamais
+		// silencieuse).
+		if _, err := tx.Exec(ctx, `SAVEPOINT srs_bookkeeping`); err != nil {
+			return fmt.Errorf("savepoint srs: %w", err)
+		}
+
 		// Conversion du score (0..1) en qualité SM-2 (0..5).
 		quality := computeSM2Quality(input.Score, input.Correct)
 
@@ -886,8 +904,8 @@ func (r *ExamPrepRepository) SubmitPractice(ctx context.Context, userID string, 
                         WHERE "userId" = $1 AND "questionId" = $2
                 `, userID, input.QuestionID).Scan(&existingID, &existingEase, &existingReps)
 
-		switch err {
-		case pgx.ErrNoRows:
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
 			// Premier review sur cette question → INSERT.
 			// Initialise easeFactor=2.5, repetitions=1, interval calculé SM-2.
 			newEase := 2.5 + (0.1 - float64(5-quality)*(0.08+float64(5-quality)*0.02))
@@ -908,12 +926,13 @@ func (r *ExamPrepRepository) SubmitPractice(ctx context.Context, userID string, 
                                         CURRENT_TIMESTAMP + ($5 || ' days')::interval,
                                         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                         `, reviewID, userID, chapID, input.QuestionID, newInterval, newEase, newReps); err != nil {
-				// Non-fatal : on log via fmt.Errorf mais on ne fait pas échouer SubmitPractice.
-				// L'attempt a déjà été inséré ; le SRS est best-effort.
-				// On continue vers le commit.
-				_ = err
+				slog.Error("SubmitPractice: échec INSERT ReviewItem (best-effort — tentative conservée)",
+					"error", err.Error(), "userId", userID, "questionId", input.QuestionID)
+				if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT srs_bookkeeping`); rbErr != nil {
+					return fmt.Errorf("rollback to savepoint srs: %w", rbErr)
+				}
 			}
-		case nil:
+		case err == nil:
 			// ReviewItem existe déjà → appliquer SM-2 puis UPDATE.
 			newEase := existingEase + (0.1 - float64(5-quality)*(0.08+float64(5-quality)*0.02))
 			if newEase < 1.3 {
@@ -934,9 +953,28 @@ func (r *ExamPrepRepository) SubmitPractice(ctx context.Context, userID string, 
                                         "updatedAt" = CURRENT_TIMESTAMP
                                 WHERE "id" = $1
                         `, existingID, newInterval, newEase, newReps); err != nil {
-				// Non-fatal : best-effort, on continue.
-				_ = err
+				slog.Error("SubmitPractice: échec UPDATE ReviewItem (best-effort — tentative conservée)",
+					"error", err.Error(), "userId", userID, "reviewItemId", existingID)
+				if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT srs_bookkeeping`); rbErr != nil {
+					return fmt.Errorf("rollback to savepoint srs: %w", rbErr)
+				}
 			}
+		default:
+			// Erreur de lecture inattendue (ni vide ni succès) — AVANT, ce
+			// cas tombait dans l'implicite du switch : erreur avalée,
+			// transaction avortée, COMMIT fantôme. Désormais : journalisée +
+			// savepoint restauré, la tentative survit.
+			slog.Error("SubmitPractice: échec SELECT ReviewItem (best-effort — tentative conservée)",
+				"error", err.Error(), "userId", userID, "questionId", input.QuestionID)
+			if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT srs_bookkeeping`); rbErr != nil {
+				return fmt.Errorf("rollback to savepoint srs: %w", rbErr)
+			}
+		}
+
+		// SRS réussi (ou savepoint restauré) : libérer pour que le COMMIT
+		// porte l'ensemble.
+		if _, err := tx.Exec(ctx, `RELEASE SAVEPOINT srs_bookkeeping`); err != nil {
+			return fmt.Errorf("release savepoint srs: %w", err)
 		}
 		// ── Fin SRS ────────────────────────────────────────────────────────────
 		return nil
@@ -1290,7 +1328,7 @@ func (r *ExamPrepRepository) ListFlashcards(ctx context.Context, userID, documen
 			query = `
                                 SELECT f."id", f."chapterId", f."documentId", f."recto", f."verso", f."createdAt"
                                 FROM "Flashcard" f
-                                JOIN "ReviewItem" r ON r."questionId" = f."id"
+                                JOIN "ReviewItem" r ON r."flashcardId" = f."id"
                                 WHERE r."userId" = $1 AND f."documentId" = $2
                                 ORDER BY f."createdAt" DESC
                         `
@@ -1299,7 +1337,7 @@ func (r *ExamPrepRepository) ListFlashcards(ctx context.Context, userID, documen
 			query = `
                                 SELECT f."id", f."chapterId", f."documentId", f."recto", f."verso", f."createdAt"
                                 FROM "Flashcard" f
-                                JOIN "ReviewItem" r ON r."questionId" = f."id"
+                                JOIN "ReviewItem" r ON r."flashcardId" = f."id"
                                 WHERE r."userId" = $1
                                 ORDER BY f."createdAt" DESC
                         `
@@ -1348,11 +1386,13 @@ func (r *ExamPrepRepository) DeleteFlashcard(ctx context.Context, userID, flashc
 	}
 
 	return db.WithTx(ctx, r.pool, claims, func(tx pgx.Tx) error {
-		// 1. Supprimer le ReviewItem associé (s'il existe). La condition
-		//    userId + questionId garantit qu'on ne touche que le ReviewItem de CET
-		//    utilisateur pour CETTE flashcard.
+		// 1. Supprimer le ReviewItem associé (s'il existe). HIGHLIGHT-FLASHCARD-1
+		//    v2 (000148) : le lien vit dans "flashcardId" — on supprime par
+		//    userId + flashcardId (la FK ReviewItem→Flashcard CASCADE aurait
+		//    aussi couvert ce cas, mais la suppression explicite protège les
+		//    contraintes additives futures).
 		_, _ = tx.Exec(ctx, `
-                        DELETE FROM "ReviewItem" WHERE "userId" = $1 AND "questionId" = $2
+                        DELETE FROM "ReviewItem" WHERE "userId" = $1 AND "flashcardId" = $2
                 `, userID, flashcardID)
 
 		// 2. Supprimer la Flashcard. Si RowsAffected == 0, elle n'existe pas
@@ -1369,9 +1409,16 @@ func (r *ExamPrepRepository) DeleteFlashcard(ctx context.Context, userID, flashc
 }
 
 // CreateFlashcardReviewItem insère un ReviewItem pour une flashcard fraîchement
-// créée. Le champ questionId stocke l'ID de la flashcard (convention
-// HIGHLIGHT-FLASHCARD-1 — réutilisation de la colonne existante, pas de
-// migration).
+// créée. Le lien user↔flashcard vit dans la colonne "flashcardId"
+// (migration 000148 — HIGHLIGHT-FLASHCARD-1 v2).
+//
+// AVANT (bug de lancement) : l'ID de la flashcard était stocké dans
+// "questionId", colonne FK vers "Question" → tout INSERT échouait sur
+// ReviewItem_questionId_fkey. L'échec était avalé en silence par le
+// « best-effort » du usecase → flashcard créée mais invisible (ListFlashcards
+// JOIN ReviewItem) et hors file SRS. La colonne dédiée "flashcardId"
+// (FK → "Flashcard", UNIQUE (userId, flashcardId) partielle) porte
+// désormais le lien proprement.
 //
 // Defaults SM-2 : interval=0, easeFactor=2.5, repetitions=0,
 // nextReviewAt=CURRENT_TIMESTAMP (dû immédiatement). L'étudiant pourra
@@ -1393,11 +1440,12 @@ func (r *ExamPrepRepository) CreateFlashcardReviewItem(ctx context.Context, user
 
 		reviewID := uuid.NewString()
 		_, err := tx.Exec(ctx, `
-                        INSERT INTO "ReviewItem" ("id", "userId", "chapterId", "questionId",
+                        INSERT INTO "ReviewItem" ("id", "userId", "chapterId", "questionId", "flashcardId",
                                 "interval", "easeFactor", "repetitions", "nextReviewAt",
                                 "lastReviewedAt", "createdAt", "updatedAt")
-                        VALUES ($1, $2, $3, $4, 0, 2.5, 0,
+                        VALUES ($1, $2, $3, NULL, $4, 0, 2.5, 0,
                                 CURRENT_TIMESTAMP, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        ON CONFLICT ("userId", "flashcardId") WHERE "flashcardId" IS NOT NULL DO NOTHING
                 `, reviewID, userID, chapArg, flashcardID)
 		if err != nil {
 			return fmt.Errorf("create flashcard review item: %w", err)
