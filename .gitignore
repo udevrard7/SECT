@@ -47,6 +47,16 @@ captures/
 *.dSYM/
 Pods/
 
+# ── Fastlane (secrets de déploiement) ──
+fastlane/*.json
+fastlane/*.p8
+fastlane/*.jks
+fastlane/*.properties
+fastlane/*.mobileprovision
+fastlane/keychain*
+fastlane/report.xml
+fastlane/test_output/
+
 # ── Fichiers temporaires & logs ──
 *.tmp
 *.temp

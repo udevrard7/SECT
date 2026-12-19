@@ -1,0 +1,30 @@
+# SECT — Online Assessment System
+
+Online assessment platform powered by AI for higher education in Africa.
+
+## For teachers
+- Create and manage exams (QCU, QCM, QRC, CODE)
+- Exam sessions with anti-fraud surveillance (proctoring)
+- Automatic AI correction (QRC, CODE)
+- Homework and submission management
+- Messaging with students
+- Prof Premium subscription (4,900 FCFA/month) via Wave
+
+## For students
+- Take exams online
+- View results and grades
+- Spaced repetition module (exam-prep) with flashcards
+- Messaging with teachers
+- Progress tracking
+
+## Security
+- Real-time anti-fraud surveillance
+- Periodic screenshot capture and identity photo
+- Securely hosted data
+
+## Payment
+- Prof Premium subscription: 4,900 FCFA/month
+- Payment by Wave (Côte d'Ivoire)
+
+---
+Application reserved for teachers and students. Institution managers use the web app at sect-app.vercel.app.

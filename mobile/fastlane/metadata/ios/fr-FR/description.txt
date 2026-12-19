@@ -1,0 +1,30 @@
+# SECT — Système d'Évaluation Casse-Tête
+
+Plateforme d'évaluation en ligne propulsée par l'IA pour l'enseignement supérieur en Afrique.
+
+## Pour les enseignants
+- Créer et gérer des épreuves (QCU, QCM, QRC, CODE)
+- Sessions de passation avec surveillance anti-fraude (proctoring)
+- Correction automatique par IA (QRC, CODE)
+- Gestion des devoirs et soumissions
+- Messagerie avec les étudiants
+- Abonnement Prof Premium (4 900 FCFA/mois) via Wave
+
+## Pour les étudiants
+- Passer des épreuves en ligne
+- Consulter mes résultats et notes
+- Module de révision espacée (exam-prep) avec flashcards
+- Messagerie avec les enseignants
+- Suivi de progression
+
+## Sécurité
+- Surveillance anti-fraude en temps réel
+- Capture d'écran périodique et photo d'identité
+- Données hébergées de manière sécurisée
+
+## Paiement
+- Abonnement Prof Premium : 4 900 FCFA/mois
+- Paiement par Wave (Côte d'Ivoire)
+
+---
+Application réservée aux enseignants et étudiants. Les responsables d'établissement utilisent l'application web sur sect-app.vercel.app.

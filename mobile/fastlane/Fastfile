@@ -1,0 +1,265 @@
+# SECT Mobile — Fastlane Fastfile
+# Lanes de déploiement Android (Google Play Store) et iOS (App Store Connect)
+#
+# Utilisation :
+#   fastlane android deploy_internal    # Déploiement track interne (testeurs)
+#   fastlane android deploy_production  # Déploiement production
+#   fastlane ios deploy_testflight      # Déploiement TestFlight
+#   fastlane ios deploy_appstore        # Déploiement App Store
+
+# ═════════════════════════════════════════════════════════════════════
+# CONFIGURATION GLOBALE
+# ═════════════════════════════════════════════════════════════════════
+
+# Répertoire de travail
+default_platform(:android)
+
+# Before all : vérifier que les outils nécessaires sont présents
+before_all do |lane, options|
+  UI.message("🚀 SECT Mobile — Fastlane : #{lane}")
+end
+
+# After all : notification de fin
+after_all do |lane, options|
+  UI.success("✅ SECT Mobile — Lane '#{lane}' terminé avec succès")
+end
+
+# Error handling
+error do |lane, exception|
+  UI.error("❌ SECT Mobile — Erreur dans la lane '#{lane}': #{exception.message}")
+end
+
+# ═════════════════════════════════════════════════════════════════════
+# 🤖 PLATEFORME ANDROID — Google Play Store
+# ═════════════════════════════════════════════════════════════════════
+
+platform :android do
+
+  # ── Lane : Build APK debug ──
+  desc "Build APK debug pour tests locaux"
+  lane :build_debug do
+    gradle(
+      task: "assemble",
+      flavor: "",
+      build_type: "debug",
+      project_dir: "."
+    )
+  end
+
+  # ── Lane : Build APK release signé ──
+  desc "Build APK release signé (nécessite keystore.properties + secrets)"
+  lane :build_release do |options|
+    # Vérifier que le keystore est présent
+    unless File.exist?("../androidApp/sect-release.jks") && File.exist?("../keystore.properties")
+      UI.error("❌ Keystore release manquant. Déployez ANDROID_KEYSTORE_B64 et créez keystore.properties")
+      next
+    end
+
+    gradle(
+      task: "assemble",
+      flavor: "",
+      build_type: "release",
+      project_dir: "."
+    )
+  end
+
+  # ── Lane : Déploiement track interne (testeurs) ──
+  desc "Déployer l'APK sur le track 'interne' du Google Play Store"
+  lane :deploy_internal do |options|
+    # Build release si l'APK n'existe pas
+    apk_path = options[:apk] || find_apk_path
+    UI.user_error!("APK introuvable : #{apk_path}") unless File.exist?(apk_path)
+
+    upload_to_play_store(
+      package_name: "com.ftci.sect",
+      apk: apk_path,
+      track: "internal",
+      release_status: "completed",      # Publié immédiatement aux testeurs internes
+      json_key_file: options[:json_key_file] || ENV["PLAY_STORE_JSON_KEY_FILE"],
+      skip_upload_metadata: false,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+
+  # ── Lane : Déploiement production ──
+  desc "Déployer l'APK sur le track 'production' du Google Play Store"
+  lane :deploy_production do |options|
+    apk_path = options[:apk] || find_apk_path
+    UI.user_error!("APK introuvable : #{apk_path}") unless File.exist?(apk_path)
+
+    upload_to_play_store(
+      package_name: "com.ftci.sect",
+      apk: apk_path,
+      track: "production",
+      release_status: "completed",
+      json_key_file: options[:json_key_file] || ENV["PLAY_STORE_JSON_KEY_FILE"],
+      skip_upload_metadata: false,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+
+  # ── Lane : Déploiement bêta (track beta) ──
+  desc "Déployer l'APK sur le track 'beta' du Google Play Store"
+  lane :deploy_beta do |options|
+    apk_path = options[:apk] || find_apk_path
+    UI.user_error!("APK introuvable : #{apk_path}") unless File.exist?(apk_path)
+
+    upload_to_play_store(
+      package_name: "com.ftci.sect",
+      apk: apk_path,
+      track: "beta",
+      release_status: "completed",
+      json_key_file: options[:json_key_file] || ENV["PLAY_STORE_JSON_KEY_FILE"]
+    )
+  end
+
+  # ── Lane : Mettre à jour les métadonnées uniquement ──
+  desc "Mettre à jour les métadonnées Play Store (sans binaire)"
+  lane :update_metadata do
+    upload_to_play_store(
+      package_name: "com.ftci.sect",
+      json_key_file: ENV["PLAY_STORE_JSON_KEY_FILE"],
+      skip_upload_apk: true,
+      skip_upload_aab: true,
+      skip_upload_images: false,
+      skip_upload_screenshots: false
+    )
+  end
+
+  # ── Helper : trouver le dernier APK build ──
+  def find_apk_path
+    candidates = [
+      "../androidApp/build/outputs/apk/release/app-release.apk",
+      "../androidApp/build/outputs/apk/release/app-release-unsigned.apk"
+    ]
+    candidates.each do |candidate|
+      return File.expand_path(candidate) if File.exist?(candidate)
+    end
+    nil
+  end
+
+end # platform :android
+
+# ═════════════════════════════════════════════════════════════════════
+# 🍎 PLATEFORME iOS — App Store Connect / TestFlight
+# ═════════════════════════════════════════════════════════════════════
+
+platform :ios do
+
+  # ── Lane : Build .app simulateur (développement) ──
+  desc "Build l'app iOS pour simulateur (test local)"
+  lane :build_simulator do
+    sh("cd .. && ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64 --no-daemon")
+    sh("cd iosApp && xcodebuild build -project iosApp.xcodeproj -scheme iosApp -sdk iphonesimulator -arch arm64 -configuration Debug CODE_SIGNING_ALLOWED=NO")
+  end
+
+  # ── Lane : Build .ipa device (release signé) ──
+  desc "Build l'IPA iOS pour device (release signé, nécessite certificats Apple)"
+  lane :build_release do |options|
+    # Vérifier les certificats
+    unless ENV["APPLE_CERT_B64"] && ENV["APPLE_PROVISION_PROFILE_B64"]
+      UI.error("❌ Certificats Apple manquants. Déployez APPLE_CERT_B64 et APPLE_PROVISION_PROFILE_B64")
+      next
+    end
+
+    # Installer le certificat
+    install_apple_cert(
+      keychain_name: "sect-build.keychain",
+      keychain_password: "actions"
+    )
+
+    # Installer le profil de provisioning
+    install_provisioning_profile(
+      path: "../fastlane/sect.mobileprovision"
+    )
+
+    # Build le framework partagé (release)
+    sh("cd .. && ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-daemon")
+
+    # Archiver et exporter l'IPA
+    sh("cd iosApp && xcodebuild archive -project iosApp.xcodeproj -scheme iosApp -sdk iphoneos -archivePath build/SECT.xcarchive -configuration Release CODE_SIGN_IDENTITY=\"Apple Distribution\" PROVISIONING_PROFILE_SPECIFIER=\"#{ENV['APPLE_PROVISION_UUID']}\"")
+    sh("cd iosApp && xcodebuild -exportArchive -archivePath build/SECT.xcarchive -exportPath build/ipa -exportOptionsPlist ExportOptions.plist")
+  end
+
+  # ── Lane : Déploiement TestFlight ──
+  desc "Déployer l'IPA sur TestFlight (testeurs externes)"
+  lane :deploy_testflight do |options|
+    ipa_path = options[:ipa] || find_ipa_path
+    UI.user_error!("IPA introuvable : #{ipa_path}") unless File.exist?(ipa_path)
+
+    upload_to_testflight(
+      app_identifier: options[:app_identifier] || "com.ftci.sect",
+      ipa: ipa_path,
+      api_key: options[:api_key] || {
+        key_id: ENV["APP_STORE_CONNECT_API_KEY_ID"],
+        issuer_id: ENV["APP_STORE_CONNECT_API_ISSUER_ID"],
+        key_filepath: ENV["APP_STORE_CONNECT_API_KEY_FILE"]
+      },
+      skip_submission: false,
+      distribute_external: true,
+      groups: ["Testeurs SECT"],
+      changelog: "Nouvelle version de SECT Mobile — Corrections et améliorations"
+    )
+  end
+
+  # ── Lane : Déploiement App Store (production) ──
+  desc "Déployer l'IPA sur l'App Store (production)"
+  lane :deploy_appstore do |options|
+    ipa_path = options[:ipa] || find_ipa_path
+    UI.user_error!("IPA introuvable : #{ipa_path}") unless File.exist?(ipa_path)
+
+    upload_to_app_store(
+      app_identifier: options[:app_identifier] || "com.ftci.sect",
+      ipa: ipa_path,
+      api_key: options[:api_key] || {
+        key_id: ENV["APP_STORE_CONNECT_API_KEY_ID"],
+        issuer_id: ENV["APP_STORE_CONNECT_API_ISSUER_ID"],
+        key_filepath: ENV["APP_STORE_CONNECT_API_KEY_FILE"]
+      },
+      skip_metadata: false,
+      skip_screenshots: false,
+      force: true
+    )
+  end
+
+  # ── Lane : Mettre à jour métadonnées App Store ──
+  desc "Mettre à jour les métadonnées App Store Connect"
+  lane :update_metadata do
+    deliver(
+      app_identifier: "com.ftci.sect",
+      api_key: {
+        key_id: ENV["APP_STORE_CONNECT_API_KEY_ID"],
+        issuer_id: ENV["APP_STORE_CONNECT_API_ISSUER_ID"],
+        key_filepath: ENV["APP_STORE_CONNECT_API_KEY_FILE"]
+      },
+      skip_binary: true,
+      skip_screenshots: false
+    )
+  end
+
+  # ── Helper : trouver le dernier IPA ──
+  def find_ipa_path
+    candidates = [
+      "../iosApp/build/ipa/SECT.ipa",
+      "../iosApp/build/ipa/SECT.app"
+    ]
+    candidates.each do |candidate|
+      return File.expand_path(candidate) if File.exist?(candidate)
+    end
+    nil
+  end
+
+end # platform :ios
+
+# ═════════════════════════════════════════════════════════════════════
+# 🔄 LANES CROSS-PLATFORM
+# ═════════════════════════════════════════════════════════════════════
+
+# Déployer les deux plateformes en une commande
+desc "Déployer Android (interne) + iOS (TestFlight)"
+lane :deploy_all do
+  android_deploy_internal
+  ios_deploy_testflight
+end

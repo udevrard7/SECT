@@ -1,0 +1,11 @@
+# Notes de version
+
+## v1.0.0
+- Première version publique de SECT Mobile
+- Authentification avec JWT
+- Création et passation d'épreuves
+- Surveillance anti-fraude (proctoring)
+- Messagerie temps réel
+- Module de révision espacée (exam-prep)
+- Paiement Wave pour Prof Premium
+- Stockage des fichiers sur Cloudflare R2

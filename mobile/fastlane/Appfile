@@ -1,0 +1,31 @@
+# SECT Mobile — Fastlane Appfile
+# Identifiants des applications pour Google Play Store et App Store Connect
+
+# ═════════════════════════════════════════════════════════════════════
+# ANDROID — Google Play Store
+# ═════════════════════════════════════════════════════════════════════
+
+# Identifiant de l'application Android (doit correspondre à applicationId dans build.gradle.kts)
+android_app_package "com.ftci.sect"
+
+# Chemin vers le fichier de clé de service Google Play Console (JSON)
+# Obtenir via : Google Play Console → Configuration → Accès au compte API → Créer un compte de service
+#json_key_file "../fastlane/play-store-service-account.json"
+
+# ═════════════════════════════════════════════════════════════════════
+# iOS — App Store Connect
+# ═════════════════════════════════════════════════════════════════════
+
+# Identifiant de l'application iOS (Bundle ID, à configurer dans Xcode)
+#app_identifier "com.ftci.sect"
+
+# Identifiant Apple (email du compte développeur)
+#apple_id "ulrichdouh@gmail.com"
+
+# ID de l'équipe Apple Developer
+#team_id "XXXXXXXXXX"
+
+# Chemin vers le fichier de clé API App Store Connect (.p8)
+#app_store_connect_api_key_key_file "../fastlane/app-store-connect-api-key.p8"
+#app_store_connect_api_key_key_id "XXXXXXXXXX"
+#app_store_connect_api_key_issuer_id "XXXXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"

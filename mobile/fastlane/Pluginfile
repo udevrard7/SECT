@@ -1,0 +1,18 @@
+# SECT Mobile — Fastlane Plugins
+# Plugins utilisés pour le déploiement Android + iOS
+
+# 🤖 Android — Google Play Store
+gem "fastlane-plugin-google_play"  # Déployer des APK sur le Play Store (déjà inclus dans fastlane)
+
+# 🍎 iOS — App Store Connect
+gem "fastlane-plugin-appstore_build_api"  # Utiliser l'API App Store Connect
+
+# 📸 Captures d'écran
+gem "fastlane-plugin-screengrab"  # Android : captures d'écran automatisées
+gem "fastlane-plugin-snapshot"    # iOS : captures d'écran automatisées
+
+# 🔐 Certificats et profils iOS
+gem "fastlane-plugin-match"  # Gestion des certificats et profils de provisioning
+
+# 📝 Métadonnées
+gem "fastlane-plugin-deliver"  # Déployer métadonnées + binaires (Play Store + App Store)

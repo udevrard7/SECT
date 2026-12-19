@@ -2,25 +2,30 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Méthode d'export : App Store pour distribution via TestFlight/App Store Connect -->
-	<!-- Alternatives : "ad-hoc" (test devices), "enterprise" (in-house), "development" -->
 	<key>method</key>
 	<string>app-store</string>
-
-	<!-- Inclure les bitcodes (non, déprécié depuis Xcode 14) -->
-	<key>uploadBitcode</key>
+	<key>teamID</key>
+	<string></string>
+	<key>compileBitcode</key>
 	<false/>
-
-	<!-- Inclure les symbols pour crash reporting -->
 	<key>uploadSymbols</key>
 	<true/>
-
-	<!-- Team ID Apple Developer (à compléter via secret ou en dur si fixe) -->
-	<key>teamID</key>
-	<string>$(DEVELOPMENT_TEAM)</string>
-
-	<!-- Style de signing : manuel (certificat + provisioning profile explicites) -->
+	<key>uploadBitcode</key>
+	<false/>
 	<key>signingStyle</key>
 	<string>manual</string>
+	<key>stripSwiftSymbols</key>
+	<true/>
+	<key>manifest</key>
+	<dict>
+		<key>appURL</key>
+		<string></string>
+		<key>displayImageURL</key>
+		<string></string>
+		<key>fullSizeImageURL</key>
+		<string></string>
+	</dict>
+	<key>thinning</key>
+	<string>&lt;thin-for-all-variants&gt;</string>
 </dict>
 </plist>

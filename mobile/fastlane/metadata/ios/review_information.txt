@@ -1,0 +1,15 @@
+# Informations de révision App Store
+
+## Contact de révision
+Nom: Ulrich Douh
+Email: ulrichdouh@gmail.com
+Téléphone: +225 01 23 45 67 89
+
+## Notes de révision
+Application d'évaluation en ligne pour l'enseignement supérieur. 
+Compte de démo disponible sur demande.
+Fonctionnalités principales : création d'épreuves, passation surveillée, correction IA, messagerie, révision espacée.
+
+## Compte de test
+Email: test@sect.ci
+Mot de passe: Test1234!
