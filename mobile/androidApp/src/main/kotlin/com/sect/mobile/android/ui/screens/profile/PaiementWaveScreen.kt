@@ -92,6 +92,11 @@ fun PaiementWaveScreen(
     var paymentAmount by remember { mutableStateOf(0) }
     var paymentCurrency by remember { mutableStateOf("XOF") }
 
+    // Flags pour éviter les effets de bord répétés (LaunchedEffect sur data class
+    // se relance à chaque nouvelle instance). On suit les IDs déjà traités.
+    var initiatedAboId by remember { mutableStateOf<String?>(null) }
+    var completedAboId by remember { mutableStateOf<String?>(null) }
+
     val isLoading = uiState is PaiementUiState.Loading
 
     Scaffold(
@@ -199,14 +204,13 @@ fun PaiementWaveScreen(
                             }
                         }
 
-                        uiState?.let { errorState ->
-                            if (errorState is PaiementUiState.Error) {
-                                Text(
-                                    errorState.message,
-                                    style = typo.BodySmall,
-                                    color = palette.Error,
-                                )
-                            }
+                        // Affichage des erreurs (l'ÉtatFlow est collecté par collectAsStateWithLifecycle)
+                        if (uiState is PaiementUiState.Error) {
+                            Text(
+                                uiState.message,
+                                style = typo.BodySmall,
+                                color = palette.Error,
+                            )
                         }
 
                         SectButton(
@@ -232,8 +236,22 @@ fun PaiementWaveScreen(
             }
 
             // ═════════════════════════════════════════════════════════
-            // ÉTAPE 2 : URL de paiement Wave (checkout)
-            // ═════════════════════════════════════════════════════════
+            // Auto-initiation du paiement après souscription (paymentRequired)
+            if (uiState is PaiementUiState.Subscribed && uiState.paymentRequired) {
+                LaunchedEffect(uiState.abonnementId) {
+                    if (initiatedAboId != uiState.abonnementId) {
+                        initiatedAboId = uiState.abonnementId
+                        viewModel.initiatePayment(
+                            abonnementId = uiState.abonnementId,
+                            customerPhone = phone,
+                            customerName = name
+                        )
+                    }
+                }
+            }
+
+// ÉTAPE 2 : URL de paiement Wave (checkout)
+            // ══════════════════════════════════════════════════════════
             if (showPaymentUrl && paymentUrl != null) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
