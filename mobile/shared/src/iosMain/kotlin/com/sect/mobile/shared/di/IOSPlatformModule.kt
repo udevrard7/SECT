@@ -8,6 +8,10 @@ import com.sect.mobile.shared.cache.TokenCache
 import com.sect.mobile.shared.data.cache.IOSPreferencesCache
 import com.sect.mobile.shared.data.cache.PreferencesCache
 import com.sect.mobile.shared.network.api.AuthApi
+import com.sect.mobile.shared.network.upload.IdentityPhotoService
+import com.sect.mobile.shared.network.upload.IOSIdentityPhotoService
+import com.sect.mobile.shared.network.upload.IOSR2UploadService
+import com.sect.mobile.shared.network.upload.R2UploadService
 import com.sect.mobile.shared.platform.BiometricAuth
 import com.sect.mobile.shared.platform.HttpClientFactory
 import com.sect.mobile.shared.platform.IOSBiometricAuth
@@ -23,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import org.koin.mp.KoinPlatform
+import platform.UIKit.UIViewController
 
 /**
  * iOS platform-specific Koin module.
@@ -56,6 +61,15 @@ val iosPlatformModule = module {
     // -- Platform-specific singletons --
 
     single<HttpClientFactory> { IOSHttpClientFactory() }
+
+    // SECT-MOBILE-UPLOAD-1 : service d'upload vers Cloudflare R2 (iOS)
+    single<R2UploadService> { IOSR2UploadService() }
+
+    // SECT-MOBILE-PROCTORING-1 : service de capture photo d'identité (iOS)
+    // Nécessite un UIViewController — fournie via factory depuis l'UI (SECTApp).
+    factory<IdentityPhotoService> { (viewController: UIViewController) ->
+        IOSIdentityPhotoService(viewController)
+    }
 
     single<HttpClient> {
         val factory = get<HttpClientFactory>()

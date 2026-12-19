@@ -27,4 +27,10 @@ val networkModule = module {
     single<CorrectionApi> { CorrectionApi(get()) }
     // SECT-EXAMPREP-CONTRACT-1 : API ExamPrep (28 endpoints)
     single<ExamPrepApi> { ExamPrepApi(get()) }
+
+    // SECT-MOBILE-UPLOAD-1 : API d'upload vers Cloudflare R2
+    single<UploadApi> { UploadApi(get(), get()) }
+
+    // SECT-MOBILE-PAIEMENT-1 : API de paiement B2C (GeniusPay / Wave)
+    single<PaiementApi> { PaiementApi(get()) }
 }

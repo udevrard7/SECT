@@ -74,6 +74,9 @@ sealed class ScreenRoute(val route: String) {
     // Spécifique Enseignant
     object Corrections : ScreenRoute("corrections")
     
+    // Paiement B2C Wave (enseignant)
+    object Paiement : ScreenRoute("paiement")
+    
     // Routes secondaires avec arguments
     data class EpreuveDetail(val id: String) : ScreenRoute("epreuves/$id")
     data class Passation(val id: String) : ScreenRoute("passation/$id")
@@ -93,6 +96,7 @@ sealed class ScreenRoute(val route: String) {
                 route == "profile" -> Profile
                 route == "resultats" -> Resultats
                 route == "corrections" -> Corrections
+                route == "paiement" -> Paiement
                 route.startsWith("epreuves/") -> EpreuveDetail(route.removePrefix("epreuves/"))
                 route.startsWith("passation/") -> Passation(route.removePrefix("passation/"))
                 route.startsWith("results/") -> Results(route.removePrefix("results/"))
@@ -141,6 +145,9 @@ object Routes {
     // SECT-MOBILE-PARITY-T1 : Création enseignant (épreuve + devoir)
     const val EPREUVE_CREATE = "epreuves/create"
     const val DEVOIR_CREATE = "devoirs/create"
+
+    // SECT-MOBILE-PAIEMENT-1 : Paiement B2C Wave (GeniusPay) — enseignant
+    const val PAIEMENT = "paiement"
 
     // SECT-EXAMPREP-CONTRACT-F2 : ExamPrep (Vague 1)
     const val EXAM_PREP_HOME = "examprep/home"
@@ -413,6 +420,16 @@ fun SECTNavigation(
                 ProfileScreen(
                     viewModel = profileVM,
                     onBack = { navController.popBackStack() }
+                )
+            }
+
+            // 💳 Paiement B2C Wave (enseignant uniquement)
+            composable(Routes.PAIEMENT) {
+                PaiementWaveScreen(
+                    onBack = { navController.popBackStack() },
+                    onPaymentCompleted = {
+                        navController.popBackStack()
+                    }
                 )
             }
 

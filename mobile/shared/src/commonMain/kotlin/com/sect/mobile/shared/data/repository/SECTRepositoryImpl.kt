@@ -16,6 +16,8 @@ import com.sect.mobile.shared.network.api.MessagerieApi
 import com.sect.mobile.shared.network.api.ResultatsApi
 import com.sect.mobile.shared.network.api.SessionApi
 import com.sect.mobile.shared.network.api.StatsApi
+import com.sect.mobile.shared.network.api.PaiementApi
+import com.sect.mobile.shared.network.api.UploadApi
 import com.sect.mobile.shared.network.api.UserApi
 
 /**
@@ -40,6 +42,8 @@ class SECTRepositoryImpl(
     private val resultatsApi: ResultatsApi,
     private val devoirApi: DevoirApi,
     private val correctionApi: CorrectionApi,
+    private val uploadApi: UploadApi,
+    private val paiementApi: PaiementApi,
     private val tokenCache: TokenCache
 ) : SECTRepositoryInterface {
 
@@ -271,4 +275,79 @@ class SECTRepositoryImpl(
     // SECT-MOBILE-PARITY P1-8 : Correction IA des devoirs
     override suspend fun aiGradeSoumission(soumissionId: String) =
         devoirApi.aiGrade(soumissionId)
+
+    // ═══════════════════════════════════════════════════════════════
+    // SECT-MOBILE-UPLOAD-1 : Upload vers Cloudflare R2
+    // ═══════════════════════════════════════════════════════════════
+
+    override suspend fun uploadFile(
+        fileName: String,
+        contentType: String,
+        content: ByteArray
+    ): UploadedFile {
+        // (1) Demander URL presignée au backend
+        val presigned = uploadApi.getPresignedUrl(fileName, contentType)
+        // (2) Uploader le fichier vers R2
+        val result = uploadApi.uploadToR2(
+            uploadUrl = presigned.uploadUrl,
+            fileUrl = presigned.fileUrl,
+            fileName = fileName,
+            content = content,
+            contentType = contentType
+        )
+        return UploadedFile(fileUrl = result.fileUrl, key = result.key)
+    }
+
+    override suspend fun uploadAndSubmitDevoir(
+        devoirId: String,
+        fileName: String,
+        contentType: String,
+        content: ByteArray,
+        commentaire: String? = null
+    ): Soumission {
+        // (1) Upload du fichier vers R2
+        val uploaded = uploadFile(fileName, contentType, content)
+        // (2) Soumettre le devoir avec l'URL du fichier
+        return submitDevoir(devoirId, uploaded.fileUrl, commentaire)
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // SECT-MOBILE-PAIEMENT-1 : Paiement B2C Wave (GeniusPay) — Enseignant uniquement
+    // ═══════════════════════════════════════════════════════════════
+
+    override suspend fun createB2CSubscription(
+        planId: String,
+        name: String,
+        email: String,
+        password: String,
+        ville: String? = null,
+        periodeAbonnement: String = "mensuel"
+    ): B2CSubscriptionResponseDto {
+        return paiementApi.createB2CSubscription(
+            CreateB2CSubscriptionRequest(
+                planId = planId,
+                name = name,
+                email = email,
+                password = password,
+                ville = ville,
+                periodeAbonnement = periodeAbonnement
+            )
+        )
+    }
+
+    override suspend fun initiateB2CPayment(
+        abonnementId: String,
+        customerPhone: String,
+        customerName: String? = null
+    ): InitiateB2CPaymentResponse {
+        return paiementApi.initiateB2CPayment(
+            abonnementId = abonnementId,
+            customerPhone = customerPhone,
+            customerName = customerName
+        )
+    }
+
+    override suspend fun getB2CPaymentStatus(abonnementId: String): B2CPaymentStatusResponse {
+        return paiementApi.getB2CPaymentStatus(abonnementId)
+    }
 }

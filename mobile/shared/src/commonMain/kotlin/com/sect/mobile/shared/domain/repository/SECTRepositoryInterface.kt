@@ -2,6 +2,8 @@ package com.sect.mobile.shared.domain.repository
 
 import com.sect.mobile.shared.domain.model.*
 import com.sect.mobile.shared.domain.model.SessionResultat
+import com.sect.mobile.shared.domain.model.UploadedFile
+import com.sect.mobile.shared.data.dto.PaiementDto.*
 
 /**
  * Main domain repository interface.
@@ -78,4 +80,78 @@ interface SECTRepositoryInterface : AuthRepository {
     suspend fun noterSoumission(id: String, note: Float, commentaire: String?): Soumission
     // SECT-MOBILE-PARITY P1-8 : Correction IA des devoirs
     suspend fun aiGradeSoumission(soumissionId: String)
+
+    // ═══════════════════════════════════════════════════════════════
+    // SECT-MOBILE-UPLOAD-1 : Upload vers Cloudflare R2
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * Upload un fichier vers R2 (via URL presignée).
+     * Retourne l'URL d'accès à persister (fileUrl) + la clé R2.
+     */
+    suspend fun uploadFile(
+        fileName: String,
+        contentType: String,
+        content: ByteArray
+    ): UploadedFile
+
+    /**
+     * Upload un fichier vers R2 puis soumet un devoir avec l'URL du fichier.
+     * Flux enseignant → étudiant : l'enseignant joint un fichier au devoir.
+     */
+    suspend fun uploadAndSubmitDevoir(
+        devoirId: String,
+        fileName: String,
+        contentType: String,
+        content: ByteArray,
+        commentaire: String? = null
+    ): Soumission
+
+    // ═══════════════════════════════════════════════════════════════
+    // SECT-MOBILE-PAIEMENT-1 : Paiement B2C Wave (GeniusPay) — Enseignant uniquement
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * Crée un compte enseignant + abonnement B2C.
+     * POST /api/subscriptions/b2c (PUBLIC — pas d'auth)
+     *
+     * Retourne l'abonnement avec son statut :
+     * - Prof Solo (gratuit) → ACTIF directement
+     * - Prof Premium (payant) → EN_ATTENTE_PAIEMENT, paymentRequired = true
+     *
+     * Rôle : ENSEIGNANT uniquement (validé côté backend).
+     */
+    suspend fun createB2CSubscription(
+        planId: String,
+        name: String,
+        email: String,
+        password: String,
+        ville: String? = null,
+        periodeAbonnement: String = "mensuel"
+    ): B2CSubscriptionResponseDto
+
+    /**
+     * Initialise un paiement Wave pour un abonnement EN_ATTENTE_PAIEMENT.
+     * POST /api/subscriptions/b2c/{id}/initiate-payment
+     *
+     * Retourne l'URL de checkout Wave (paymentUrl) vers laquelle rediriger
+     * l'utilisateur pour finaliser le paiement.
+     *
+     * Rôle : ENSEIGNANT uniquement (l'abonnement doit lui appartenir).
+     */
+    suspend fun initiateB2CPayment(
+        abonnementId: String,
+        customerPhone: String,
+        customerName: String? = null
+    ): InitiateB2CPaymentResponse
+
+    /**
+     * Récupère le statut du paiement d'un abonnement.
+     * GET /api/subscriptions/b2c/{id}/payment-status
+     *
+     * À appeler en polling après redirection Wave (toutes les 5-10s max).
+     *
+     * Rôle : ENSEIGNANT uniquement.
+     */
+    suspend fun getB2CPaymentStatus(abonnementId: String): B2CPaymentStatusResponse
 }

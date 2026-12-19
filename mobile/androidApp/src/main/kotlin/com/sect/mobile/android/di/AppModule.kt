@@ -9,6 +9,8 @@ import com.sect.mobile.shared.domain.repository.SECTRepositoryInterface
 import com.sect.mobile.shared.network.realtime.MessagerieRealtimeService
 import com.sect.mobile.shared.network.api.AuthApi
 import com.sect.mobile.shared.notification.PushSubscriptionManager
+import com.sect.mobile.shared.network.upload.AndroidR2UploadService
+import com.sect.mobile.shared.network.upload.R2UploadService
 import com.sect.mobile.shared.platform.AndroidBiometricAuth
 import com.sect.mobile.shared.platform.AndroidHttpClientFactory
 import com.sect.mobile.shared.platform.AndroidNotificationService
@@ -58,6 +60,15 @@ val appModule = module {
     // ── Platform-specific singletons ──
 
     single<HttpClientFactory> { AndroidHttpClientFactory() }
+
+    // SECT-MOBILE-UPLOAD-1 : service d'upload vers Cloudflare R2 (Android)
+    single<R2UploadService> { AndroidR2UploadService() }
+
+    // SECT-MOBILE-PROCTORING-1 : service de capture photo d'identité (Android)
+    // Nécessite une Activity — fournie via factory depuis l'UI (MainActivity).
+    factory<IdentityPhotoService> { (activity: androidx.activity.ComponentActivity) ->
+        AndroidIdentityPhotoService(activity)
+    }
 
     // ⚠️ ATTENTION : AuthApi dépend de HttpClient → dépendance circulaire.
     // On ne peut pas faire get<AuthApi>() pendant la création de HttpClient.
@@ -109,6 +120,8 @@ val appModule = module {
     viewModel { CorrectionsViewModel(get<SECTRepositoryInterface>(), get<CorrectionSessionHolder>()) }
     viewModel { ResultatsViewModel(get<SECTRepositoryInterface>()) }
     viewModel { DevoirsViewModel(get<SECTRepositoryInterface>()) }
+    // SECT-MOBILE-PAIEMENT-1 : ViewModel paiement B2C (GeniusPay / Wave) — enseignant
+    viewModel { PaiementViewModel(get<SECTRepositoryInterface>()) }
     // SECT-MOBILE-CORRECTION-1 : correction détail (notation + finalize + retourner)
     single { CorrectionSessionHolder() }
     viewModel { CorrectionDetailViewModel(get<SECTRepositoryInterface>(), get<CorrectionSessionHolder>()) }

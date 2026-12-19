@@ -62,6 +62,8 @@ val dataModule = module {
         resultatsApi = get(),
         devoirApi = get(),
         correctionApi = get(),
+        uploadApi = get(),
+        paiementApi = get(),
         tokenCache = get(),
     ) }
 }

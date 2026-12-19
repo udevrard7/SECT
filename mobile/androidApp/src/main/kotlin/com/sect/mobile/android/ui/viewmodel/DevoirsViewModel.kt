@@ -1,16 +1,20 @@
 package com.sect.mobile.android.ui.viewmodel
 
+import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sect.mobile.shared.domain.model.Devoir
 import com.sect.mobile.shared.domain.model.CreateDevoirInput
 import com.sect.mobile.shared.domain.model.PresignedUrl
 import com.sect.mobile.shared.domain.model.Soumission
+import com.sect.mobile.shared.domain.model.UploadedFile
 import com.sect.mobile.shared.domain.repository.SECTRepositoryInterface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
 sealed class DevoirsUiState {
     object Loading : DevoirsUiState()
@@ -119,6 +123,45 @@ class DevoirsViewModel(
                 repository.submitDevoir(devoirId, fichierUrl, commentaire)
                 loadDevoirs(refresh = true)
             } catch (_: Exception) {}
+        }
+    }
+
+    // SECT-MOBILE-UPLOAD-1 : Upload de fichier puis soumission de devoir (étudiant)
+    fun uploadAndSubmitDevoir(
+        devoirId: String,
+        fileUri: Uri,
+        commentaire: String? = null
+    ) {
+        viewModelScope.launch {
+            _createState.value = CreateDevoirState.Loading
+            try {
+                // Lire le fichier depuis l'Uri
+                val file = File(fileUri.path ?: "")
+                val content = file.readBytes()
+
+                // Déterminer le content type
+                val contentType = MimeTypeMap.getFileExtensionFromUrl(fileUri.toString())
+                    .let { ext ->
+                        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    } ?: "application/octet-stream"
+
+                val fileName = fileUri.lastPathSegment ?: "fichier"
+
+                // Upload vers R2 + soumission
+                val uploaded: UploadedFile = repository.uploadFile(fileName, contentType, content)
+
+                // Soumettre le devoir avec l'URL du fichier
+                repository.submitDevoir(devoirId, uploaded.fileUrl, commentaire)
+
+                _createState.value = CreateDevoirState.Success(
+                    Devoir(id = "", titre = "", description = null, dateCreation = "", dateLimite = "", pointsMax = 0, statut = "", fichierUrl = uploaded.fileUrl, auteur = null, soumissionUtilisateur = null)
+                )
+                loadDevoirs(refresh = true)
+            } catch (e: Exception) {
+                _createState.value = CreateDevoirState.Error(
+                    e.message ?: "Erreur lors de l'upload et soumission du devoir"
+                )
+            }
         }
     }
 
