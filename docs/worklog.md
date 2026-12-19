@@ -9662,3 +9662,53 @@ rejouerait tout depuis 000001 : ne pas utiliser sans reconciliation.
 **Statut : les deux parcours signalés sont réparés et vérifiés en prod ;
 la visibilité étudiante des questions d'entraînement (bug bloquant la
 feature de bout en bout) est corrigée au passage.**
+
+## EXAM-PREP-FIXES-2 — flashcards invisibles + validation des réponses : les DEUX bugs de lancement (19 décembre 2026)
+
+**Signalement exploitant** : (1) les flashcards créées n'apparaissent pas
+dans l'onglet Flashcards ; (2) impossible de valider les réponses aux
+questions d'entraînement ; (3) améliorer le système.
+
+**1. Flashcards invisibles — HIGHLIGHT-FLASHCARD-1 n'a JAMAIS marché** :
+la convention stockait l'ID de la flashcard dans ReviewItem."questionId"
+— colonne FK vers "Question" → tout INSERT SRS échouait
+(ReviewItem_questionId_fkey), avalé en silence par le best-effort du
+usecase → flashcard créée mais invisible (ListFlashcards JOIN ReviewItem)
+et hors file SRS. Migration **000148** : colonne dédiée "flashcardId"
+(FK CASCADE, UNIQUE partielle userId+flashcardId, index) + backfill des
+13 flashcards existantes (réelle attribuée par corrélation IP de création
+aux logs ; 12 seeds → étudiante démo). CreateFlashcardReviewItem/
+ListFlashcards/DeleteFlashcard basculés sur flashcardId ; l'échec SRS du
+usecase est désormais journalisé.
+
+**2. Validation des réponses — 500 « commit unexpectedly resulted in
+rollback »** : DEUX défauts cumulés dans SubmitPractice :
+- le switch `err` ne couvrait que ErrNoRows/nil — toute autre erreur du
+  SELECT tombait dans l'implicite (avalée, transaction avortée) ;
+- les `_ = err` du SRS avalaient les erreurs SANS restaurer la
+  transaction → le COMMIT suivait une tx avortée → pgx « commit
+  unexpectedly resulted in rollback » → tentative PERDUE, 500.
+Fix : **SAVEPOINT srs_bookkeeping** + ROLLBACK TO SAVEPOINT en cas
+d'échec (best-effort RÉEL : la tentative survit) + erreurs journalisées
++ case default explicite.
+
+**3. La cause racine ultime, exposée par le nouveau logging** :
+`ERROR: inconsistent types deduced for parameter $5 (42P08)` —
+`($5 || ' days')::interval` : $5 déduit integer (colonne "interval") ET
+anynonarray (concaténation) → prepared statement rejeté → le SRS était
+en échec PERMANENT depuis le lancement. Corrigé partout par
+**make_interval(days => $n)** (typage univoque) — y compris
+MarkReviewed (révision SRS manuelle, même bug, jamais fonctionné).
+
+**E2E prod (19/12, 03:00-03:08 UTC — SUCCESS, JWT utilisateur réel)** :
+- flashcards (document f4444b7a) : la flashcard de 02:29 **visible**
+  (backfill) ; création → **visible immédiatement** (2) ; DELETE → 204 +
+  ReviewItem nettoyé.
+- submit practice : **201** + attempt persisté + ReviewItem SRS créé
+  (reps=1, ease=2.6, nextReview +2 j) ; second submit → branche UPDATE.
+- MarkReviewed (POST /api/exam-prep/review) : **200** + SM-2 appliqué
+  (lastReviewedAt posé).
+
+**Statut : les trois maillons flashcards/SRS (création, listage,
+révision) et le cycle entraînement complet (génération → consultation →
+validation → SRS) sont fonctionnels en prod pour la première fois.**
