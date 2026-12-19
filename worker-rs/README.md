@@ -23,6 +23,12 @@ AUTRE type (ex `document.analyze`, consommateur Go) reste `pending` pour son
 consommateur légitime. Chaque consommateur filtre par type : jamais de claim
 croisé.
 
+Types consommés côté **Go** (documentés ici pour l'invariant claims typés —
+le Rust ne les claimera JAMAIS) : `document.analyze`
+(`doc_analyzer_worker`) et `correction.grade` (`correction_worker`,
+SECT-PERF-1 — payload `{"reponseId","sessionId","questionId","enseignantId"}`,
+file DURABLE des corrections IA ; l'exécution reste Go : IO-bound LLM).
+
 ## Mécanique
 
 - **Claim** atomique : `SELECT ... FOR UPDATE SKIP LOCKED` → `UPDATE ... 'processing'`

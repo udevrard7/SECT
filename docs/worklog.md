@@ -9456,3 +9456,105 @@ des DEUX services ; audio et agrégats audités et laissés en Go/SQL avec
 justification écrite (ADR-0014 §5). Retour arrière inchangé :
 USE_RUST_WORKER=false + systemctl restart sect-api (paths Go conservés,
 consommateur draine la file résiduelle).**
+
+## SECT-PERF-1 — vigilances du rapport d'audit Phase 1 + corrections IA sur file DURABLE (19 décembre 2026)
+
+### 1. Contexte
+
+Question exploitant : « l'intégration du worker Rust est-elle complète
+suivant le rapport d'audit Phase 1 ? Si non, applique toutes les
+recommandations suivant ton expertise. » Constat : similarité
+(SECT-RUST-WORKER-1) et extraction de documents (SECT-RUST-WORKER-2)
+sont livrées et EFFECTIVES en prod (runs 4/4 SUCCESS, E2E des DEUX
+chaînes) ; restent les 7 vigilances SQL/Go du rapport et la
+recommandation de durabilité des corrections IA. Application intégrale
+selon l'expertise (TTS et agrégats : maintien Go documenté ADR-0014 §5).
+
+### 2. Correctifs (7 vigilances + durabilité)
+
+1. **SetClaimsTx 1 aller-retour** (db.go) — `SELECT set_config(...)×N`
+   littéraux échappés (patron prod correction_worker.go:149) remplace
+   3-5 SET LOCAL ; ~482 sites WithTx d'office. E2E Neon : claims posés,
+   filière absente → NULL, post-tx `''` (≡ SET LOCAL, normalisé par
+   `current_user_id()` NULLIF).
+2. **Submit batch** — `UpdateReponseScores` (repo + interface domaine +
+   usecase) : 1 transaction `unnest($1::text[], $2::float8[])` au lieu
+   de ~40×6 aller-retours au pic de fin d'épreuve. E2E Neon sur une
+   vraie Reponse (BEGIN→UPDATE→ROLLBACK, score posé puis annulé).
+3. **Migration 000145** — index `AIFailoverEvent(createdAt)` +
+   `Question(auteurId)` + policy `AIFailoverEvent_delete_system`
+   (is_system) ; purge Go 90 j dans cleanup_worker (toujours exécutée,
+   avant l'early-return « no orphans »).
+4. **Troncature prompt Q&A RAG** — `examPrepQAMaxDocChars = 80_000`
+   (runes, marqueur explicite) : fini le document entier (400 k) dans
+   chaque prompt étudiant.
+5. **File DURABLE correction.grade** — `jobs.EnqueueCorrection` +
+   `CorrectionWorker.StartJobsConsumer` (miroir exact du consommateur
+   document.analyze : claim typé SKIP LOCKED → processCorrectionJob →
+   done) + flag `USE_JOBS_CORRECTION` (défaut false) + les DEUX handlers
+   (aiGradeSession + batchAiGrade) : insertion durable si flag, repli
+   canal si INSERT échoue, et **503 explicite** si un job n'est pas
+   accepté — fini le drop silencieux (les autres files avaient déjà
+   leur 503 d'un audit antérieur). Main.go : WithJobsCorrection +
+   StartJobsConsumer (toujours actif — draine les résiduels).
+6. **EnsureContenuTexte** — DownloadStream + LimitReader 50 Mo
+   (`extractionMaxSourceBytes`) : lecture bornée, objet trop gros →
+   note visible (fini l'io.ReadAll non borné du repli Go).
+7. **Recorder batch** — `writeEvents` unnest (lot 20 / 2 s / CRITICAL
+   flush immédiat — latence d'alerte inchangée) ; writeEvent 1-tx remplacé.
+
+### 3. Validation
+
+- Builds locaux : `go build ./...` PASS, `gofmt -l` vide, `go vet ./...`
+  PASS (golangci-lint local inutilisable : toolchain go1.27 vs binaire
+  lint go1.26 — la gate CI reste l'autorité).
+- **Migration 000145 appliquée à Neon** (golang-migrate v4.18.1,
+  version 144 → 145 ; premier essai timeout client puis retry OK 2 s —
+  rollback transactionnel propre, aucun état dirty).
+- **E2E sandbox→Neon (psycopg2, claims system-worker/ADMIN)** : claim
+  `correction.grade` UPDATE...RETURNING (job de test inséré, claimé,
+  finalisé done, purgé) ; batch UpdateReponseScores ; batch
+  MonitoringEvent (NULLIF/duree/statut exacts) ; policy delete_system
+  présente ; index 000145 présents. Les 2 « échecs » initiaux étaient
+  des artefacts de désync de transactions psycopg2 (BEGIN/ROLLBACK
+  manuels en autocommit=false) — revalidés proprement en autocommit :
+  claim retourne bien (id, payload) ; `''` post-tx est le comportement
+  standard partagé SET LOCAL/set_config, normalisé d'ailleurs par
+  `current_user_id()` (NULLIF) — aucune régression.
+
+### 4. Déploiement et vérification production (18-19 décembre, 23:49-00:00 UTC)
+
+- Push `85e27965` → **les DEUX runs SUCCESS** (backend-ci : gofmt/vet/
+  test/build ; deploy-oci : binaire sha `e0469aa1…` déployé, .prev
+  conservé, healthcheck local OK).
+- VM2 23:49:28 : sect-api + sect-worker actifs ; journaux nets :
+  « Correction IA jobs consumer started (correction.grade, tick 30s
+  adaptatif) » + « CleanupWorker: purged AIFailoverEvent rows
+  (retention 90d) count=2 » — **la purge 000145 a purgé 2 événements
+  dès le premier boot en prod**.
+- Flag `USE_JOBS_CORRECTION=true` posé dans sect.env (VM2) + restart —
+  sain (`{"service":"sect-api","status":"ok","version":"0.2.0"}` port
+  8090). Retour arrière : retirer la ligne + restart (le consommateur
+  draine les résiduels — il reste toujours actif).
+
+### 5. E2E PROD complet (job réel, 19 décembre, 00:00 UTC — SUCCESS)
+
+- Armé 23:57 : job `correction.grade` (payload réel — une vraie
+  Reponse QRC `noteIA IS NULL` d'une vraie session/épreuve).
+- Cadence M1 nocturne : tick effectif 15 m — claim aligné à **00:00:00**
+  (grille horaire, Neon suspend préservé).
+- 00:00:00.313 « job 'correction.grade' claimé » (jobId
+  e2e-prod-corr-1) → 00:00:02.898 « **Correction completed** » (noteIA
+  posée par le LLM de prod avec failover) → 00:00:03.002 « → done ».
+- **3 secondes de bout en bout** — INSERT durable → claim TYPÉ SKIP
+  LOCKED → processCorrectionJob inchangé → finalize done.
+- Base : Reponse `noteIA=0.0, statusIA=TERMINE, justification` posée ;
+  job `done attempts=1 lockedBy='sect-api/correction'` ; file jobs
+  0 pending / 0 processing (4 done / 1 failed historique -2).
+
+**Statut : 7 vigilances du rapport appliquées + corrections IA sur file
+DURABLE effective en prod (recommandation centrale « l'insertion devrait
+migrer vers la table jobs ») ; exécution IA restée Go conformément au
+rapport. Incident extérieur signalé au passage : domaine sect.ci
+NXDOMAIN au registre .ci (expiration vraisemblable) — alerte [URGENT]
+envoyée sur le webhook ops ; backend VM2 sain, incident purement DNS.**

@@ -116,3 +116,62 @@ flag, path Go conservé, E2E vérifié. **Nouvel invariant issu de -2 : les
 claims sont TYPÉS** — chaque consommateur (Rust comme Go) ne claim que
 les types qu'il sait traiter (`RUST_HANDLED_TYPES` côté Rust, filtre
 `type='…'` côté Go) : jamais de claim croisé entre consommateurs.
+
+## 6. SECT-PERF-1 — vigilances du rapport d'audit Phase 1 + durabilité des corrections IA (19 décembre 2026)
+
+Le rapport d'audit Phase 1 (§ « Vigilances SQL/Go rapides ») listait 7
+points à corriger en dehors de toute migration Rust, plus la
+recommandation : « Corrections IA — l'insertion devrait migrer vers la
+table jobs pour la durabilité (suppression du drop silencieux) ». État
+après SECT-RUST-WORKER-1/-2, application intégrale :
+
+1. **SetClaimsTx — 1 aller-retour au lieu de 3-5** (`db.go`) : un seul
+   `SELECT set_config(...)×N` (littéraux échappés, is_local=true —
+   patron prouvé en prod dans correction_worker) remplace les SET LOCAL
+   successifs. ~482 sites `WithTx` bénéficient d'office. Équivalence
+   sémantique vérifiée E2E sur Neon (filière absente → NULL ;
+   post-transaction → `''`, normalisé par `current_user_id()` =
+   `NULLIF(current_setting(...), '')` — même comportement que SET LOCAL).
+2. **Submit — batch des scores auto-gradés** (`UpdateReponseScores`,
+   1 transaction `unnest` au lieu de ~40 × 6 aller-retours au pic de
+   fin d'épreuve). Claims étudiant posés une fois, erreurs non bloquantes
+   comme l'ancien `_ =` par réponse.
+3. **Migration 000145** : index `AIFailoverEvent(createdAt)` +
+   `Question(auteurId)` + policy `AIFailoverEvent_delete_system`
+   (is_system()) — la purge de rétention 90 j est implémentée côté Go
+   (`cleanup_worker.purgeAIFailoverEvents`, même cycle 24 h) : la table
+   n'est plus append-only à vie (« le pire constat » de l'audit).
+4. **Q&A RAG exam-prep — troncature du prompt** à 80 000 caractères
+   (`examPrepQAMaxDocChars`, rune-safe, marqueur explicite) : le
+   document entier (jusqu'à 400 k caractères) ne part plus dans chaque
+   prompt étudiant.
+5. **Corrections IA — file DURABLE `correction.grade`** (la
+   recommandation centrale) : les deux sites de push `CorrectionQueue`
+   (certificat + correction_enhanced — les seuls encore en drop
+   silencieux, les autres files avaient déjà leur 503) insèrent dans la
+   table `jobs` quand `USE_JOBS_CORRECTION=true` (flag, défaut false) ;
+   le consommateur Go `CorrectionWorker.StartJobsConsumer` (miroir du
+   consommateur `document.analyze` prouvé en prod) claim typé
+   `FOR UPDATE SKIP LOCKED` → `processCorrectionJob` inchangé (IO-bound
+   LLM, failover Go) → `done`. L'exécution ne migre PAS (rapport :
+   « RESTENT EN GO ») — seule l'INSERTION devient durable : un INSERT
+   échoue visiblement et survit aux redémarrages. Retour arrière :
+   env + restart (le consommateur draine la file résiduelle).
+   Invariant claims typés respecté : `correction.grade` n'est pas dans
+   `RUST_HANDLED_TYPES` — jamais claimé par Rust.
+6. **Repli d'extraction — lecture stream bornée** :
+   `EnsureContenuTexte` (voie flag-off/fallback) lit via
+   `DownloadStream` + `io.LimitReader` plafonné 50 Mo (fini le
+   `io.ReadAll` non borné de `Download`) — objet anormalement gros =
+   note explicite au lieu d'épuiser la RAM du process API.
+7. **MonitoringEvent — batch `unnest`** (`Recorder.writeEvents`) :
+   lot de 20 / tick 2 s / flush immédiat sur CRITICAL (latence
+   d'alerte ADR-0011 §6 inchangée) — 1 transaction par lot au lieu
+   de 1 par événement. Mêmes sémantiques NULLIF/duree/statut.
+
+**Vigilances restantes explicites** (écartées en conscience, pas
+oubliées) : TTS bytes → Rust (rejeté par audit §5.2 — chaîne IO-bound
+synchrone client) ; purge bibliothèque + deletes R2 → Rust (« plus
+tard » du rapport — candidat SECT-RUST-WORKER-3 le jour où le volume
+le justifiera) ; promotion N+1 et SSE-poll enseignant (hors périmètre
+des vigilances listées).
