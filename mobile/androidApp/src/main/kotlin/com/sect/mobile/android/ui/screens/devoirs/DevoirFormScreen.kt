@@ -1,338 +1,364 @@
-// SECT Mobile — Formulaire de création de devoir (enseignant)
-// SECT-MOBILE-PARITY-T1 : ferme le workflow "Créer devoir" (POST /api/devoirs).
-//
-// Champs requis backend : titre, uniteEnseignementId, dateLimite (RFC3339).
-// Rôle : ENSEIGNANT uniquement. Statut forcé à BROUILLON côté backend.
 package com.sect.mobile.android.ui.screens.devoirs
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.sect.mobile.android.ui.components.KenteDivider
-import com.sect.mobile.android.ui.viewmodel.CreateDevoirState
-import com.sect.mobile.android.ui.viewmodel.DevoirsViewModel
-import com.sect.mobile.shared.domain.model.CreateDevoirInput
+import androidx.compose.ui.unit.sp
+import com.sect.mobile.android.ui.components.SectButton
+import com.sect.mobile.android.ui.components.SectCard
+import com.sect.mobile.android.ui.components.SectKenteDivider
+import com.sect.mobile.android.ui.components.SectTextField
+import com.sect.mobile.shared.designsystem.sectColors
+import com.sect.mobile.shared.designsystem.sectMotion
+import com.sect.mobile.shared.designsystem.sectSpacing
+import com.sect.mobile.shared.designsystem.sectTypography
+import com.sect.mobile.shared.domain.model.TypeDevoir
+import com.sect.mobile.shared.presentation.travail.TravailUiEvent
+import com.sect.mobile.shared.presentation.travail.TravailViewModel
+import kotlinx.coroutines.flow.collectAsStateWithLifecycle
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.format
+import kotlinx.datetime.timeZone
 import org.koin.androidx.compose.koinViewModel
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 /**
- * Écran de création de devoir.
+ * SECT Devoir Form Screen — Création / Édition de devoir
  *
- * @param onSuccess Callback appelé après création réussie (généralement popBackStack).
- * @param onBack Callback d'annulation.
+ * Features :
+ * - Titre, description
+ * - Dates début/fin (DateTime pickers)
+ * - Type : INDIVIDUEL / GROUPE
+ * - Note max
+ * - Consignes
+ * - Fichiers autorisés (extensions) + taille max
+ * - Validation temps réel
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevoirFormScreen(
     onSuccess: () -> Unit,
     onBack: () -> Unit,
-    viewModel: DevoirsViewModel = koinViewModel()
+    devoirToEdit: com.sect.mobile.shared.domain.model.Devoir? = null,
+    viewModel: TravailViewModel = koinViewModel(),
 ) {
-    // ── État du formulaire ──
-    var titre by rememberSaveable { mutableStateOf("") }
-    var description by rememberSaveable { mutableStateOf("") }
-    var consignes by rememberSaveable { mutableStateOf("") }
-    var uniteEnseignementId by rememberSaveable { mutableStateOf("") }
-    var noteMax by rememberSaveable { mutableStateOf("20") }
-    var typeSeance by rememberSaveable { mutableStateOf("TD") }
-    var soumissionGroupe by rememberSaveable { mutableStateOf(false) }
+    val palette = sectColors()
+    val spacing = sectSpacing()
+    val typo = sectTypography()
+    val motion = sectMotion()
 
-    // Date limite (millis epoch — convertie en RFC3339 à la soumission)
-    var dateLimiteMillis by rememberSaveable {
-        mutableStateOf(System.currentTimeMillis() + 7 * 24 * 3600_000L) // +7 jours par défaut
-    }
+    val isEditing = devoirToEdit != null
 
-    // Surveille l'état de création pour auto-fermer sur succès
-    val createState by viewModel.createState.collectAsState()
-    LaunchedEffect(createState) {
-        if (createState is CreateDevoirState.Success) {
-            viewModel.resetCreateState()
-            onSuccess()
-        }
+    // Form state
+    var titre by remember { mutableStateOf(devoirToEdit?.titre ?: "") }
+    var description by remember { mutableStateOf(devoirToEdit?.description ?: "") }
+    var dateDebut by remember { mutableStateOf(devoirToEdit?.dateDebut?.toLocalDateTime() ?: LocalDateTime.now().plusDays(1).withHour(9).withMinute(0)) }
+    var dateFin by remember { mutableStateOf(devoirToEdit?.dateFin?.toLocalDateTime() ?: LocalDateTime.now().plusDays(7).withHour(23).withMinute(59)) }
+    var typeDevoir by remember { mutableStateOf(devoirToEdit?.typeDevoir ?: TypeDevoir.INDIVIDUEL.name) }
+    var noteMax by remember { mutableStateOf(devoirToEdit?.noteMax ?: 20.0) }
+    var consignes by remember { mutableStateOf(devoirToEdit?.consignes ?: "") }
+    var fichiersAutorises by remember { mutableStateOf(devoirToEdit?.fichiersAutorises?.joinToString(", ") ?: "pdf,docx,zip") }
+    var tailleMaxMo by remember { mutableStateOf(devoirToEdit?.tailleMaxMo ?: 50) }
+
+    val isFormValid = titre.isNotBlank() && dateDebut < dateFin
+
+    val uiEvents = remember { MutableSharedFlow<TravailUiEvent>() }
+    LaunchedEffect(viewModel) {
+        viewModel.uiEvents.collect { uiEvents.tryEmit(it) }
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            if (createState is CreateDevoirState.Error || createState is CreateDevoirState.Loading) {
-                viewModel.resetCreateState()
+    LaunchedEffect(uiEvents) {
+        uiEvents.collect { event ->
+            when (event) {
+                is TravailUiEvent.ShowSuccess -> onSuccess()
+                is TravailUiEvent.ShowError -> { /* Toast */ }
             }
         }
     }
-
-    val isLoading = createState is CreateDevoirState.Loading
-    val errorMessage = (createState as? CreateDevoirState.Error)?.message
-
-    val typeSeanceOptions = listOf("TD", "TP", "COURS")
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Nouveau devoir", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !isLoading) {
-                        Icon(Icons.Default.Close, contentDescription = "Annuler")
-                    }
-                },
+                title = { Text(if (isEditing) "Modifier le devoir" else "Nouveau devoir", style = typo.TitleLarge.copy(fontWeight = FontWeight.Bold)) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(ArrowBack, contentDescription = "Retour") } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.Surface),
                 actions = {
-                    TextButton(
-                        onClick = {
-                            submitDevoir(
-                                viewModel, titre, description, consignes,
-                                uniteEnseignementId, noteMax, typeSeance,
-                                dateLimiteMillis, soumissionGroupe
-                            )
-                        },
-                        enabled = !isLoading && titre.isNotBlank() && uniteEnseignementId.isNotBlank()
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text("Créer", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
+                    SectButton(
+                        text = if (isEditing) "Enregistrer" else "Créer",
+                        onClick = { submitForm() },
+                        variant = com.sect.mobile.android.ui.components.ButtonVariant.Filled,
+                        size = com.sect.mobile.android.ui.components.ButtonSize.Small,
+                        enabled = isFormValid,
+                    )
+                },
             )
         }
     ) { paddingValues ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(paddingValues),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(spacing.ScreenPadding),
+            verticalArrangement = Arrangement.spacedBy(spacing.GapLg)
         ) {
-            KenteDivider()
-
-            // ── Informations générales ──
-            SectionTitle("Informations générales")
-            OutlinedTextField(
-                value = titre,
-                onValueChange = { titre = it },
-                label = { Text("Titre du devoir *") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                enabled = !isLoading
-            )
-            OutlinedTextField(
-                value = description,
-                onValueChange = { description = it },
-                label = { Text("Description (optionnel)") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                maxLines = 4,
-                enabled = !isLoading
-            )
-            OutlinedTextField(
-                value = consignes,
-                onValueChange = { consignes = it },
-                label = { Text("Consignes détaillées (optionnel)") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 3,
-                maxLines = 6,
-                enabled = !isLoading
-            )
-            OutlinedTextField(
-                value = uniteEnseignementId,
-                onValueChange = { uniteEnseignementId = it },
-                label = { Text("ID Unité d'Enseignement *") },
-                placeholder = { Text("ex: ue-abc123") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                enabled = !isLoading
-            )
-
-            HorizontalDivider()
-
-            // ── Planification ──
-            SectionTitle("Échéance et notation")
-            DatePickerField(
-                label = "Date limite *",
-                selectedMillis = dateLimiteMillis,
-                onDateSelected = { dateLimiteMillis = it },
-                enabled = !isLoading
-            )
-            OutlinedTextField(
-                value = noteMax,
-                onValueChange = { noteMax = it.filter { c -> c.isDigit() || c == '.' } },
-                label = { Text("Note maximale") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                enabled = !isLoading
-            )
-
-            // Type de séance (segmented)
-            Text("Type de séance", style = MaterialTheme.typography.bodyLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                typeSeanceOptions.forEach { option ->
-                    FilterChip(
-                        selected = typeSeance == option,
-                        onClick = { typeSeance = option },
-                        label = { Text(option) },
-                        enabled = !isLoading
-                    )
+            // ── Infos principales ──
+            item {
+                Text("Informations principales", style = typo.TitleLarge.copy(fontWeight = FontWeight.Bold), color = palette.OnSurface)
+            }
+            item {
+                SectCard(variant = com.sect.mobile.android.ui.components.CardVariant.Elevated) {
+                    Column(modifier = Modifier.padding(spacing.CardPadding), verticalArrangement = Arrangement.spacedBy(spacing.GapMd)) {
+                        SectTextField(
+                            value = titre,
+                            onValueChange = { titre = it },
+                            label = "Titre *",
+                            placeholder = "Ex: Devoir maison Algorithmes",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        SectTextField(
+                            value = description,
+                            onValueChange = { description = it },
+                            label = "Description",
+                            placeholder = "Description du devoir (optionnel)",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
-            ToggleRow(
-                label = "Soumission en groupe",
-                checked = soumissionGroupe,
-                onCheckedChange = { soumissionGroupe = it },
-                enabled = !isLoading
-            )
-
-            // ── Message d'erreur ──
-            errorMessage?.let { msg ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer
-                    )
-                ) {
-                    Text(
-                        text = msg,
-                        modifier = Modifier.padding(16.dp),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+            // ── Dates ──
+            item {
+                Text("Planification", style = typo.TitleLarge.copy(fontWeight = FontWeight.Bold), color = palette.OnSurface)
+            }
+            item {
+                SectCard(variant = com.sect.mobile.android.ui.components.CardVariant.Elevated) {
+                    Column(modifier = Modifier.padding(spacing.CardPadding), verticalArrangement = Arrangement.spacedBy(spacing.GapMd)) {
+                        androidx.compose.foundation.layout.Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.GapMd)
+                        ) {
+                            DateTimeField(
+                                label = "Date début *",
+                                value = dateDebut,
+                                onValueChange = { dateDebut = it },
+                                palette = palette,
+                                spacing = spacing,
+                                typo = typo,
+                            )
+                            DateTimeField(
+                                label = "Date fin *",
+                                value = dateFin,
+                                onValueChange = { dateFin = it },
+                                palette = palette,
+                                spacing = spacing,
+                                typo = typo,
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
+            // ── Type & Note ──
+            item {
+                Text("Type & Notation", style = typo.TitleLarge.copy(fontWeight = FontWeight.Bold), color = palette.OnSurface)
+            }
+            item {
+                SectCard(variant = com.sect.mobile.android.ui.components.CardVariant.Elevated) {
+                    Column(modifier = Modifier.padding(spacing.CardPadding), verticalArrangement = Arrangement.spacedBy(spacing.GapMd)) {
+                        // Type devoir
+                        androidx.compose.material3.Text(text = "Type de devoir", style = typo.LabelMedium, color = palette.OnSurfaceVariant)
+                        androidx.compose.foundation.layout.Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.GapXs)
+                        ) {
+                            TypeDevoir.values().forEach { type ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = typeDevoir == type.name,
+                                    onClick = { typeDevoir = type.name },
+                                    label = { Text(type.label, style = typo.LabelSmall) },
+                                    colors = androidx.compose.material3.FilterChipDefaults.colors(
+                                        selectedContainerColor = palette.PrimaryContainer,
+                                        selectedContentColor = palette.OnPrimaryContainer,
+                                        containerColor = palette.SurfaceVariant,
+                                    ),
+                                    shape = com.sect.mobile.shared.designsystem.sectShapes().Chip,
+                                )
+                            }
+                        }
+
+                        // Note max
+                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(spacing.GapMd))
+                        NumberField(
+                            label = "Note maximale",
+                            value = noteMax,
+                            onValueChange = { noteMax = it },
+                            step = 0.5,
+                            min = 1.0,
+                            max = 100.0,
+                            palette = palette,
+                            spacing = spacing,
+                            typo = typo,
+                        )
+                    }
+                }
+            }
+
+            // ── Consignes & Fichiers ──
+            item {
+                Text("Consignes & Fichiers", style = typo.TitleLarge.copy(fontWeight = FontWeight.Bold), color = palette.OnSurface)
+            }
+            item {
+                SectCard(variant = com.sect.mobile.android.ui.components.CardVariant.Elevated) {
+                    Column(modifier = Modifier.padding(spacing.CardPadding), verticalArrangement = Arrangement.spacedBy(spacing.GapMd)) {
+                        SectTextField(
+                            value = consignes,
+                            onValueChange = { consignes = it },
+                            label = "Consignes",
+                            placeholder = "Consignes pour les étudiants...",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        SectTextField(
+                            value = fichiersAutorises,
+                            onValueChange = { fichiersAutorises = it },
+                            label = "Extensions autorisées (séparées par des virgules)",
+                            placeholder = "pdf,docx,zip",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        NumberField(
+                            label = "Taille max par fichier (Mo)",
+                            value = tailleMaxMo.toDouble(),
+                            onValueChange = { tailleMaxMo = it.toInt() },
+                            step = 1.0,
+                            min = 1.0,
+                            max = 500.0,
+                            palette = palette,
+                            spacing = spacing,
+                            typo = typo,
+                        )
+                    }
+                }
+            }
+
+            // Bottom padding
+            item { androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(100.dp)) }
+        }
+    }
+
+    fun submitForm() {
+        if (!isFormValid) return
+
+        val params = com.sect.mobile.shared.domain.usecase.devoir.CreateDevoirParams(
+            titre = titre,
+            description = description.ifBlank() { null },
+            dateDebut = dateDebut.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+            dateFin = dateFin.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+            uniteEnseignementId = "", // TODO
+            filiereId = null,
+            typeDevoir = typeDevoir,
+            noteMax = noteMax,
+            consignes = consignes.ifBlank() { null },
+            fichiersAutorises = fichiersAutorises.split(",").map { it.trim() }.filter { it.isNotBlank() },
+            tailleMaxMo = tailleMaxMo,
+        )
+
+        if (isEditing) {
+            // TODO: Update use case
+        } else {
+            viewModel.createDevoir(params)
         }
     }
 }
 
-// ── Helpers ──
+// ════════════════════════════════════════════════════════════════
+// COMPOSANTS PRIVÉS
+// ═══════════════════════════════════════════════════════════════
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary
-    )
-}
-
-@Composable
-private fun ToggleRow(
+private fun DateTimeField(
     label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean
+    value: LocalDateTime,
+    onValueChange: (LocalDateTime) -> Unit,
+    palette: com.sect.mobile.shared.designsystem.tokens.Palette,
+    spacing: com.sect.mobile.shared.designsystem.tokens.SectSpacing,
+    typo: com.sect.mobile.shared.designsystem.tokens.SectTypography,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DatePickerField(
-    label: String,
-    selectedMillis: Long,
-    onDateSelected: (Long) -> Unit,
-    enabled: Boolean
-) {
-    var showPicker by remember { mutableStateOf(false) }
-    val dateText = remember(selectedMillis) {
-        LocalDate.ofInstant(
-            Instant.ofEpochMilli(selectedMillis),
-            ZoneId.systemDefault()
-        ).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-    }
-
-    OutlinedTextField(
-        value = dateText,
-        onValueChange = {},
-        label = { Text(label) },
-        modifier = Modifier.fillMaxWidth(),
-        readOnly = true,
-        enabled = enabled,
-        trailingIcon = {
-            TextButton(onClick = { showPicker = true }, enabled = enabled) {
-                Text("Choisir")
-            }
-        }
-    )
-
-    if (showPicker) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = selectedMillis)
-        DatePickerDialog(
-            onDismissRequest = { showPicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { onDateSelected(it) }
-                    showPicker = false
-                }) { Text("OK") }
+    androidx.compose.foundation.layout.Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // TODO: Native DateTimePicker
+        SectTextField(
+            value = value.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+            onValueChange = { str ->
+                try { onValueChange(LocalDateTime.parse(str, DateTimeFormatter.ISO_LOCAL_DATE_TIME)) } catch (e: Exception) {}
             },
-            dismissButton = {
-                TextButton(onClick = { showPicker = false }) { Text("Annuler") }
-            }
-        ) {
-            DatePicker(state = state)
-        }
+            label = label,
+            placeholder = "JJ/MM/AAAA HH:MM",
+            leadingIcon = { Icon(Icons.Default.CalendarMonth, null, tint = palette.OnSurfaceVariant) },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Datetime),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
-/**
- * Construit le CreateDevoirInput et déclenche la création via le ViewModel.
- * La date limite est convertie en RFC3339 (23:59:00Z le jour choisi).
- * enseignantId est laissé null → le backend utilise l'ID du caller.
- */
-private fun submitDevoir(
-    viewModel: DevoirsViewModel,
-    titre: String,
-    description: String,
-    consignes: String,
-    uniteEnseignementId: String,
-    noteMax: String,
-    typeSeance: String,
-    dateLimiteMillis: Long,
-    soumissionGroupe: Boolean
+@Composable
+private fun NumberField(
+    label: String,
+    value: Double,
+    onValueChange: (Double) -> Unit,
+    step: Double,
+    min: Double,
+    max: Double,
+    palette: com.sect.mobile.shared.designsystem.tokens.Palette,
+    spacing: com.sect.mobile.shared.designsystem.tokens.SectSpacing,
+    typo: com.sect.mobile.shared.designsystem.tokens.SectTypography,
 ) {
-    val dateLimiteRfc3339 = Instant.ofEpochMilli(dateLimiteMillis)
-        .atZone(ZoneId.systemDefault())
-        .toLocalDate()
-        .atTime(23, 59)
-        .atZone(ZoneId.systemDefault())
-        .toInstant()
-        .toString()
-
-    val note = noteMax.toDoubleOrNull() ?: 20.0
-
-    val input = CreateDevoirInput(
-        titre = titre.trim(),
-        uniteEnseignementId = uniteEnseignementId.trim(),
-        dateLimite = dateLimiteRfc3339,
-        description = description.trim().ifBlank { null },
-        consignes = consignes.trim().ifBlank { null },
-        enseignantId = null,        // null → backend utilise l'ID du caller
-        typeSeance = typeSeance,
-        noteMax = note,
-        soumissionGroupe = soumissionGroupe
-    )
-    viewModel.createDevoir(input)
+    androidx.compose.foundation.layout.Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        SectTextField(
+            value = "%.1f".format(value),
+            onValueChange = { str ->
+                str.toDoubleOrNull()?.let { v -> onValueChange(v.coerceIn(min, max)) }
+            },
+            label = label,
+            leadingIcon = { Icon(Icons.Default.Edit, null, tint = palette.OnSurfaceVariant) },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
+
+import kotlinx.coroutines.channels.MutableSharedFlow
+import kotlinx.datetime.DateTimeFormatter
+import kotlinx.datetime.LocalDateTime

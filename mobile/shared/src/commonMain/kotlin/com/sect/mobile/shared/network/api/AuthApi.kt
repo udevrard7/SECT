@@ -1,100 +1,59 @@
-// SECT Mobile — Service API Auth (login, refresh, logout, password reset)
 package com.sect.mobile.shared.network.api
 
-import com.sect.mobile.shared.data.dto.*
+import com.sect.mobile.shared.core.Result
+import com.sect.mobile.shared.data.dto.AuthDto
 import io.ktor.client.*
-import io.ktor.client.call.*
-import io.ktor.client.request.*
-import io.ktor.client.statement.*
-import io.ktor.http.*
 
+/**
+ * SECT Network — Auth API Service
+ *
+ * Endpoints backend (backend/internal/transport/http/auth_handlers.go) :
+ * - POST /api/auth/login → LoginResponseDto
+ * - POST /api/auth/refresh → RefreshResponseDto
+ * - POST /api/auth/logout → 204
+ * - GET /api/auth/me → UserDto
+ * - POST /api/auth/password-reset → 204
+ * - POST /api/auth/password-reset/confirm → 204
+ * - POST /api/auth/change-password → 204
+ */
 class AuthApi(private val client: HttpClient) {
 
-    /**
-     * Login avec email ou matricule.
-     * POST /api/auth/login
-     */
-    suspend fun login(credentials: CredentialsDto): AuthSessionDto {
-        return client.post("/api/auth/login") {
-            setBody(credentials)
-        }.body()
-    }
+    // ═══════════════════════════════════════════════════════════════
+    // LOGIN / REFRESH / LOGOUT
+    // ═══════════════════════════════════════════════════════════════
 
-    /**
-     * Rafraîchir le JWT access token.
-     * POST /api/auth/refresh
-     */
-    suspend fun refresh(refreshToken: String): AuthSessionDto {
-        return client.post("/api/auth/refresh") {
-            setBody(mapOf("refreshToken" to refreshToken))
-        }.body()
-    }
+    suspend fun login(credentials: AuthDto.CredentialsDto): Result<AuthDto.LoginResponseDto> = client.postResult("/api/auth/login") {
+        setBody(credentials)
+    }.flatMap { it.getTyped(AuthDto.LoginResponseDto.serializer()) }
 
-    /**
-     * Logout (révoque le refresh token).
-     * POST /api/auth/logout
-     */
-    suspend fun logout(refreshToken: String) {
-        client.post("/api/auth/logout") {
-            setBody(mapOf("refreshToken" to refreshToken))
-        }
-    }
+    suspend fun refresh(refreshToken: String): Result<AuthDto.RefreshResponseDto> = client.postResult("/api/auth/refresh") {
+        setBody(mapOf("refreshToken" to refreshToken))
+    }.flatMap { it.getTyped(AuthDto.RefreshResponseDto.serializer()) }
 
-    /**
-     * Demander un reset de mot de passe.
-     * POST /api/auth/password-reset
-     */
-    suspend fun requestPasswordReset(email: String) {
-        client.post("/api/auth/password-reset") {
-            setBody(mapOf("email" to email))
-        }
-    }
+    suspend fun logout(refreshToken: String): Result<Unit> = client.postResult("/api/auth/logout") {
+        setBody(mapOf("refreshToken" to refreshToken))
+    }.map { _ -> Unit }
 
-    /**
-     * Confirmer le reset de mot de passe.
-     * POST /api/auth/password-reset/confirm
-     */
-    suspend fun confirmPasswordReset(token: String, newPassword: String) {
-        client.post("/api/auth/password-reset/confirm") {
-            setBody(mapOf("token" to token, "newPassword" to newPassword))
-        }
-    }
+    // ═══════════════════════════════════════════════════════════════
+    // USER PROFILE
+    // ═══════════════════════════════════════════════════════════════
 
-    /**
-     * Changer le mot de passe (utilisateur connecté).
-     * POST /api/auth/change-password
-     */
-    suspend fun changePassword(currentPassword: String, newPassword: String) {
-        client.post("/api/auth/change-password") {
-            setBody(mapOf("currentPassword" to currentPassword, "newPassword" to newPassword))
-        }
-    }
+    suspend fun me(): Result<AuthDto.UserDto> = client.getResult("/api/auth/me")
+        .flatMap { it.getTyped(AuthDto.UserDto.serializer()) }
 
-    /**
-     * Obtenir l'utilisateur courant.
-     * GET /api/me
-     */
-    suspend fun me(): UserDto {
-        return client.get("/api/me").body()
-    }
+    // ═══════════════════════════════════════════════════════════════
+    // PASSWORD RESET
+    // ═══════════════════════════════════════════════════════════════
 
-    /**
-     * Vérifier un token d'invitation.
-     * GET /api/invitations/verify?token=...
-     */
-    suspend fun verifyInvitation(token: String): Map<String, String> {
-        return client.get("/api/invitations/verify") {
-            parameter("token", token)
-        }.body()
-    }
+    suspend fun requestPasswordReset(request: AuthDto.PasswordResetRequestDto): Result<Unit> = client.postResult("/api/auth/password-reset") {
+        setBody(request)
+    }.map { _ -> Unit }
 
-    /**
-     * Accepter une invitation.
-     * POST /api/invitations/accept
-     */
-    suspend fun acceptInvitation(token: String, password: String, name: String): AuthSessionDto {
-        return client.post("/api/invitations/accept") {
-            setBody(mapOf("token" to token, "password" to password, "name" to name))
-        }.body()
-    }
+    suspend fun confirmPasswordReset(request: AuthDto.PasswordResetConfirmDto): Result<Unit> = client.postResult("/api/auth/password-reset/confirm") {
+        setBody(request)
+    }.map { _ -> Unit }
+
+    suspend fun changePassword(request: AuthDto.ChangePasswordDto): Result<Unit> = client.postResult("/api/auth/change-password") {
+        setBody(request)
+    }.map { _ -> Unit }
 }

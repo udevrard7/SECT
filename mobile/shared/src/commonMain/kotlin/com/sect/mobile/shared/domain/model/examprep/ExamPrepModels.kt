@@ -212,3 +212,113 @@ data class HelpMessage(
     val contenu: String,
     val createdAt: String
 )
+
+// ════════════════════════════════════════════════════════════════
+// K. CONSOLIDATED DASHBOARDS (4 onglets)
+// ════════════════════════════════════════════════════════════════
+
+/** Onglet 1 : AUJOURD'HUI — SRS + Sessions + Lacunes */
+data class AujourdhuiDashboard(
+    val cardsDueToday: Int,
+    val upcomingSessionsCount: Int,
+    val weakChapters: List<ChapterWeakness>,
+    val upcomingSessions: List<UpcomingSession>,
+    val documents: List<ExamPrepDocument>,
+)
+
+data class UpcomingSession(
+    val id: String,
+    val type: String,
+    val dateDebut: String,
+    val dateFin: String?,
+)
+
+/** Onglet 2 : COURS — Documents + Flashcards */
+data class CoursDashboard(
+    val documents: List<ExamPrepDocument>,
+    val totalDocuments: Int,
+    val flashcardsCount: Int,
+)
+
+/** Onglet 3 : PROGRESSION — Stats + Graphiques + Heatmap */
+data class ProgressionDashboard(
+    val scoreMoyen: Double,
+    val totalAttempts: Int,
+    val tauxReussite: Int,
+    val tempsRevision: Int,
+    val evolutionScores: List<EvolutionScore>,
+    val performanceParType: List<PerformanceType>,
+    val heatmapData: List<HeatmapDay>,
+)
+
+data class HeatmapDay(
+    val date: String,
+    val count: Int,
+    val level: Int, // 0-4
+)
+
+/** Onglet 4 : OUTILS — Pratique + Q&A + Planning + Audio + Aide */
+data class OutilsDashboard(
+    val practiceStats: PracticeStats,
+    val studySessions: List<StudySession>,
+    val audioList: List<DocumentAudio>,
+    val helpThreads: List<HelpThread>,
+)
+
+data class PracticeStats(
+    val totalSessions: Int,
+    val avgScore: Double,
+    val totalQuestions: Int,
+    val strongTypes: List<String>,
+    val weakTypes: List<String>,
+)
+
+// ════════════════════════════════════════════════════════════════
+// L. REVIEW SESSION (SRS)
+// ═══════════════════════════════════════════════════════════════
+
+data class ReviewSession(
+    val id: String,
+    val items: List<ReviewQueueItem>,
+    val currentIndex: Int,
+    val startedAt: String,
+)
+
+data class ReviewQueueItem(
+    val reviewItemId: String,
+    val questionId: String,
+    val chapterId: String,
+    val documentId: String,
+    val enonce: String,
+    val type: String,
+    val propositions: List<String>,
+    val difficulte: String,
+    val bareme: Double,
+)
+
+data class ReviewAnswerResult(
+    val quality: Int,
+    val nextInterval: Int,
+    val nextEaseFactor: Double,
+    val isCorrect: Boolean,
+    val explanation: String?,
+    val sessionCompleted: Boolean,
+)
+
+// ═══════════════════════════════════════════════════════════════
+// M. PRACTICE SESSION
+// ═══════════════════════════════════════════════════════════════
+
+data class PracticeSession(
+    val id: String,
+    val questions: List<PracticeQuestion>,
+    val currentIndex: Int,
+    val startedAt: String,
+)
+
+data class PracticeAnswerResult(
+    val correct: Boolean,
+    val score: Double,
+    val explanation: String?,
+    val sessionCompleted: Boolean,
+)

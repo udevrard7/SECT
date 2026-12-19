@@ -1,0 +1,246 @@
+// SECT Mobile — SQLDelight Schema (Offline-First Cache)
+// Tables pour cache local, queue hors-ligne, préférences
+
+// ═══════════════════════════════════════════════════════════════
+// USER & AUTH CACHE
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE UserCache (
+    id TEXT NOT NULL PRIMARY KEY,
+    email TEXT NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    etablissementId TEXT,
+    filiereId TEXT,
+    image TEXT,
+    actif INTEGER NOT NULL DEFAULT 1,
+    derniereConnexion INTEGER, -- epoch ms
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    matricule TEXT,
+    mustChangePwd INTEGER NOT NULL DEFAULT 0,
+    niveau TEXT,
+    -- Sync metadata
+    syncedAt INTEGER NOT NULL, -- epoch ms
+    isDirty INTEGER NOT NULL DEFAULT 0,
+);
+
+CREATE INDEX IF NOT EXISTS UserCache_email_idx ON UserCache(email);
+CREATE INDEX IF NOT EXISTS UserCache_etablissementId_idx ON UserCache(etablissementId);
+
+// ═══════════════════════════════════════════════════════════════
+// AUTH TOKENS
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE AuthTokens (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, -- singleton (id=1)
+    accessToken TEXT NOT NULL,
+    refreshToken TEXT NOT NULL,
+    expiresAt INTEGER NOT NULL, -- epoch ms
+    updatedAt INTEGER NOT NULL,
+);
+
+// ═══════════════════════════════════════════════════════════════
+// EPREUVES CACHE
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE EpreuveCache (
+    id TEXT NOT NULL PRIMARY KEY,
+    enseignantId TEXT NOT NULL,
+    titre TEXT NOT NULL,
+    description TEXT,
+    duree INTEGER NOT NULL,
+    dateDebut INTEGER NOT NULL, -- epoch ms
+    dateFin INTEGER NOT NULL, -- epoch ms
+    melangeQuestions INTEGER NOT NULL DEFAULT 0,
+    melangePropositions INTEGER NOT NULL DEFAULT 0,
+    blocageRetour INTEGER NOT NULL DEFAULT 0,
+    statut TEXT NOT NULL,
+    filiereId TEXT,
+    uniteEnseignementId TEXT,
+    niveau TEXT,
+    sessionExamen TEXT NOT NULL,
+    anneeAcademiqueId TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    deletedAt INTEGER,
+    proctoringActif INTEGER NOT NULL DEFAULT 0,
+    verificationIdentite INTEGER NOT NULL DEFAULT 0,
+    generationMode TEXT NOT NULL,
+    isTemplate INTEGER NOT NULL DEFAULT 0,
+    noteTotal REAL NOT NULL DEFAULT 20.0,
+    clotureeAt INTEGER,
+    clotureeAutomatiquement INTEGER NOT NULL DEFAULT 0,
+    raisonCloture TEXT,
+    delaiGrace INTEGER NOT NULL DEFAULT 0,
+    epreuveOrigineId TEXT,
+    questionCount INTEGER,
+    totalPoints REAL,
+    -- Sync metadata
+    syncedAt INTEGER NOT NULL,
+    isDirty INTEGER NOT NULL DEFAULT 0,
+);
+
+CREATE INDEX IF NOT EXISTS EpreuveCache_enseignantId_idx ON EpreuveCache(enseignantId);
+CREATE INDEX IF NOT EXISTS EpreuveCache_filiereId_idx ON EpreuveCache(filiereId);
+CREATE INDEX IF NOT EXISTS EpreuveCache_statut_idx ON EpreuveCache(statut);
+CREATE INDEX IF NOT EXISTS EpreuveCache_dateDebut_idx ON EpreuveCache(dateDebut);
+
+// ═══════════════════════════════════════════════════════════════
+// SESSIONS PASSATION CACHE (avec auto-save local)
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE SessionCache (
+    id TEXT NOT NULL PRIMARY KEY,
+    epreuveId TEXT NOT NULL,
+    etudiantId TEXT NOT NULL,
+    statut TEXT NOT NULL,
+    dateDebut INTEGER,
+    dateFin INTEGER,
+    reponsesJson TEXT, -- JSON array des réponses
+    capturedImagesJson TEXT, -- JSON array des captures
+    identityPhotoUrl TEXT,
+    startedAt INTEGER,
+    submittedAt INTEGER,
+    -- Auto-save local
+    lastSavedAt INTEGER NOT NULL, -- epoch ms
+    isDirty INTEGER NOT NULL DEFAULT 1, -- toujours dirty au début
+    -- Sync metadata
+    syncedAt INTEGER,
+    serverVersion INTEGER,
+);
+
+CREATE INDEX IF NOT EXISTS SessionCache_epreuveId_idx ON SessionCache(epreuveId);
+CREATE INDEX IF NOT EXISTS SessionCache_etudiantId_idx ON SessionCache(etudiantId);
+CREATE INDEX IF NOT EXISTS SessionCache_isDirty_idx ON SessionCache(isDirty);
+
+// ═══════════════════════════════════════════════════════════════
+// MESSAGERIE CACHE
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE ConversationCache (
+    id TEXT NOT NULL PRIMARY KEY,
+    type TEXT NOT NULL, -- CLASSE, PROMO, DM, IA, GROUPE, SUPPORT
+    nom TEXT,
+    lastMessageId TEXT,
+    lastMessageAt INTEGER,
+    unreadCount INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    -- Sync metadata
+    syncedAt INTEGER NOT NULL,
+    isDirty INTEGER NOT NULL DEFAULT 0,
+);
+
+CREATE INDEX IF NOT EXISTS ConversationCache_type_idx ON ConversationCache(type);
+CREATE INDEX IF NOT EXISTS ConversationCache_lastMessageAt_idx ON ConversationCache(lastMessageAt);
+
+CREATE TABLE MessageCache (
+    id TEXT NOT NULL PRIMARY KEY,
+    conversationId TEXT NOT NULL,
+    senderId TEXT NOT NULL,
+    contenu TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'TEXT', -- TEXT, IMAGE, FILE, SYSTEM
+    attachmentUrl TEXT,
+    replyToId TEXT,
+    editedAt INTEGER,
+    deletedAt INTEGER,
+    hiddenAt INTEGER,
+    createdAt INTEGER NOT NULL,
+    -- Sync metadata
+    syncedAt INTEGER NOT NULL,
+    isDirty INTEGER NOT NULL DEFAULT 0,
+);
+
+CREATE INDEX IF NOT EXISTS MessageCache_conversationId_idx ON MessageCache(conversationId);
+CREATE INDEX IF NOT EXISTS MessageCache_createdAt_idx ON MessageCache(createdAt);
+
+// ═══════════════════════════════════════════════════════════════
+// EXAM PREP CACHE
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE ReviewItemCache (
+    id TEXT NOT NULL PRIMARY KEY,
+    etudiantId TEXT NOT NULL,
+    documentId TEXT NOT NULL,
+    chapterId TEXT,
+    questionId TEXT,
+    intervalDays INTEGER NOT NULL DEFAULT 1,
+    easeFactor REAL NOT NULL DEFAULT 2.5,
+    repetitions INTEGER NOT NULL DEFAULT 0,
+    nextReviewAt INTEGER NOT NULL, -- epoch ms
+    lastReviewedAt INTEGER,
+    -- Sync metadata
+    syncedAt INTEGER NOT NULL,
+    isDirty INTEGER NOT NULL DEFAULT 0,
+);
+
+CREATE INDEX IF NOT EXISTS ReviewItemCache_etudiantId_idx ON ReviewItemCache(etudiantId);
+CREATE INDEX IF NOT EXISTS ReviewItemCache_nextReviewAt_idx ON ReviewItemCache(nextReviewAt);
+
+CREATE TABLE FlashcardCache (
+    id TEXT NOT NULL PRIMARY KEY,
+    documentId TEXT NOT NULL,
+    recto TEXT NOT NULL,
+    verso TEXT NOT NULL,
+    chapterId TEXT,
+    createdAt INTEGER NOT NULL,
+    -- Sync metadata
+    syncedAt INTEGER NOT NULL,
+    isDirty INTEGER NOT NULL DEFAULT 0,
+);
+
+CREATE INDEX IF NOT EXISTS FlashcardCache_documentId_idx ON FlashcardCache(documentId);
+
+// ══════════════════════════════════════════════════════════════
+// OFFLINE QUEUE — Actions en attente de synchronisation
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE OfflineQueue (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    type TEXT NOT NULL, -- CREATE, UPDATE, DELETE, SUBMIT, UPLOAD
+    entityType TEXT NOT NULL, -- EPREUVE, SESSION, MESSAGE, REVIEW_ITEM, etc.
+    entityId TEXT,
+    payloadJson TEXT NOT NULL, -- JSON du body de la requête
+    endpoint TEXT NOT NULL, -- ex: "/api/epreuves", "/api/sessions/{id}/submit"
+    method TEXT NOT NULL, -- POST, PUT, PATCH, DELETE
+    headersJson TEXT, -- headers additionnels
+    priority INTEGER NOT NULL DEFAULT 0, -- plus haut = plus prioritaire
+    retryCount INTEGER NOT NULL DEFAULT 0,
+    maxRetries INTEGER NOT NULL DEFAULT 5,
+    createdAt INTEGER NOT NULL,
+    lastAttemptAt INTEGER,
+    status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING, PROCESSING, FAILED, COMPLETED
+    errorMessage TEXT,
+);
+
+CREATE INDEX IF NOT EXISTS OfflineQueue_status_idx ON OfflineQueue(status);
+CREATE INDEX IF NOT EXISTS OfflineQueue_priority_createdAt_idx ON OfflineQueue(priority DESC, createdAt ASC);
+
+// ═══════════════════════════════════════════════════════════════
+// PREFERENCES & SETTINGS
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE UserPreferences (
+    key TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL, -- JSON string
+    updatedAt INTEGER NOT NULL,
+);
+
+// ═══════════════════════════════════════════════════════════════
+// PUSH SUBSCRIPTIONS
+// ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE PushSubscription (
+    id TEXT NOT NULL PRIMARY KEY, -- endpoint hash
+    endpoint TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    userId TEXT NOT NULL,
+    userAgent TEXT,
+    createdAt INTEGER NOT NULL,
+    expiresAt INTEGER,
+);
+
+CREATE INDEX IF NOT EXISTS PushSubscription_userId_idx ON PushSubscription(userId);

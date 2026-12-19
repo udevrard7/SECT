@@ -1,66 +1,93 @@
 package com.sect.mobile.shared.platform
 
-/**
- * BiometricAuth — Interface for biometric authentication (DI-based).
- *
- * Replaces the old expect/actual pattern:
- *   OLD: interface BiometricAuth + expect fun createBiometricAuth()
- *   NEW: interface BiometricAuth  (provided via Koin platformModule)
- *
- * Platform implementations:
- * - Android: BiometricPrompt (API 28+) / FingerprintManager (fallback)
- * - iOS:     LAContext (Face ID / Touch ID)
- *
- * Usage via Koin:
- *   val biometricAuth: BiometricAuth = get()
- *
- * Security flow:
- * 1. User logs in with email/password (first time)
- * 2. App offers to enable biometric for subsequent logins
- * 3. If enabled, JWT is stored securely and unlocked by biometric
- * 4. On next launch, app prompts Face ID/Touch ID instead of password
- */
-interface BiometricAuth {
-    /**
-     * Check if the device supports biometric authentication.
-     */
-    suspend fun isAvailable(): BiometricAvailability
+import com.sect.mobile.shared.core.AppError
+import com.sect.mobile.shared.core.Result
 
-    /**
-     * Authenticate the user via biometrics.
-     * Shows the system prompt (Face ID, Touch ID, fingerprint).
-     *
-     * @param reason Text displayed in the system prompt
-     * @return BiometricResult.Success or BiometricResult.Failure
-     */
+/**
+ * SECT Platform — Biometric Authentication (expect/actual)
+ *
+ * Interface unifiée pour FaceID (iOS) / BiometricPrompt (Android).
+ * Utilisé pour : Login rapide, Validation actions sensibles, Setup sécurité.
+ */
+
+// ═══════════════════════════════════════════════════════════════
+// COMMON INTERFACE & TYPES
+// ═══════════════════════════════════════════════════════════════
+
+expect class BiometricAuth internal constructor() {
+    /** Vérifie si biométrique disponible et configuré */
+    suspend fun isAvailable(): Result<BiometricAvailability>
+
+    /** Active le biométrique (enrôlement guidé) */
+    suspend fun enable(): Result<Unit>
+
+    /** Désactive le biométrique */
+    suspend fun disable(): Result<Unit>
+
+    /** Authentifie l'utilisateur */
     suspend fun authenticate(reason: String): BiometricResult
 
-    /**
-     * Enable biometric login for the current user.
-     * Stores a flag + allows token unlock by biometric.
-     */
-    suspend fun enable()
-
-    /**
-     * Disable biometric login.
-     */
-    suspend fun disable()
-
-    /**
-     * Check if biometric login is enabled for the current user.
-     */
+    /** Vérifie si biométrique est activé pour cet utilisateur */
     suspend fun isEnabled(): Boolean
 }
 
-enum class BiometricAvailability {
-    AVAILABLE,           // Biometric available and configured
-    NOT_AVAILABLE,       // No biometric sensor
-    NOT_ENROLLED,        // Sensor present but no biometrics enrolled
-    HARDWARE_UNSUPPORTED // Device too old
+data class BiometricAvailability(
+    val isHardwareDetected: Boolean,
+    val isEnrolled: Boolean,
+    val type: BiometricType,
+    val error: String? = null,
+)
+
+enum class BiometricType {
+    Face,      // FaceID / Face Recognition
+    Fingerprint, // Fingerprint / TouchID
+    None,
 }
 
-sealed class BiometricResult {
-    data object Success : BiometricResult()
-    data class Failure(val reason: String) : BiometricResult()
-    data object Cancelled : BiometricResult()
+data class BiometricResult(
+    val success: Boolean,
+    val error: AppError? = null,
+    val type: BiometricType = BiometricType.None,
+) {
+    companion object {
+        fun success(type: BiometricType) = BiometricResult(true, type = type)
+        fun failure(error: AppError, type: BiometricType = BiometricType.None) = BiometricResult(false, error, type)
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// BIOMETRIC AUTH USE CASE — Wrapper haut niveau
+// ═══════════════════════════════════════════════════════════════
+
+class BiometricAuthUseCase @Inject constructor(
+    private val biometricAuth: BiometricAuth,
+) {
+    /** Authentification complète avec fallback */
+    suspend fun authenticateWithFallback(reason: String): Result<BiometricResult> {
+        val availability = biometricAuth.isAvailable()
+        return when (availability) {
+            is Result.Success -> {
+                if (!availability.value.isEnrolled) {
+                    Result.Failure(AppError.BiometricError(
+                        userMessage = "Aucune biométrie configurée. Allez dans les paramètres.",
+                        type = AppError.BiometricErrorType.NotEnrolled,
+                    ))
+                } else if (!availability.value.isHardwareDetected) {
+                    Result.Failure(AppError.BiometricError(
+                        userMessage = "Matériel biométrique non détecté.",
+                        type = AppError.BiometricErrorType.NotAvailable,
+                    ))
+                } else {
+                    Result.Success(biometricAuth.authenticate(reason))
+                }
+            }
+            is Result.Failure -> Result.Failure(availability.error)
+        }
+    }
+
+    /** Setup guidé (onboarding) */
+    suspend fun setup(): Result<Unit> = biometricAuth.enable()
+
+    /** Vérification rapide dispo */
+    suspend fun quickCheck(): Result<BiometricAvailability> = biometricAuth.isAvailable()
 }

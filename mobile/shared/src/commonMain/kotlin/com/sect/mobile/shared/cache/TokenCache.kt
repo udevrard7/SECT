@@ -1,58 +1,58 @@
-// SECT Mobile — Abstraction du cache de tokens JWT
-// Chaque plateforme fournit sa propre implémentation sécurisée :
-// - Android : EncryptedSharedPreferences
-// - iOS : Keychain
 package com.sect.mobile.shared.cache
 
+import com.sect.mobile.shared.core.Result
+import com.sect.mobile.shared.domain.model.AuthSession
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
 /**
- * Interface pour le stockage sécurisé des tokens d'authentification.
- * Les implémentations utilisent les APIs natives de sécurité de chaque plateforme.
+ * SECT Cache — Token Cache Interface (expect/actual)
+ *
+ * Stockage sécurisé : Access Token, Refresh Token, Expiration, Biometric flag.
+ * Android → EncryptedSharedPreferences
+ * iOS → Keychain
+ * Desktop/JVM → Encrypted file (SQLCipher) ou Keychain
  */
-interface TokenCache {
-    /**
-     * Sauvegarder l'access token JWT.
-     */
-    suspend fun saveAccessToken(token: String)
 
-    /**
-     * Récupérer l'access token JWT.
-     * Retourne une chaîne vide si non trouvé.
-     */
-    suspend fun getAccessToken(): String
+expect class TokenCache internal constructor() {
 
-    /**
-     * Sauvegarder le refresh token.
-     */
-    suspend fun saveRefreshToken(token: String)
+    // ═══════════════════════════════════════════════════════════════
+    // TOKENS
+    // ═══════════════════════════════════════════════════════════════
 
-    /**
-     * Récupérer le refresh token.
-     * Retourne une chaîne vide si non trouvé.
-     */
-    suspend fun getRefreshToken(): String
+    /** Sauvegarde session complète */
+    suspend fun saveSession(accessToken: String, refreshToken: String, expiresAt: kotlinx.datetime.Instant)
 
-    /**
-     * Sauvegarder la session complète.
-     */
-    suspend fun saveSession(accessToken: String, refreshToken: String, expiresAt: String)
+    /** Récupère access token (null si expiré ou absent) */
+    suspend fun getAccessToken(): String?
 
-    /**
-     * Effacer tous les tokens (logout).
-     */
+    /** Récupère refresh token */
+    suspend fun getRefreshToken(): String?
+
+    /** Vérifie si tokens valides (non expirés) */
+    suspend fun isAuthenticated(): Boolean
+
+    /** Nettoie tous les tokens (logout) */
     suspend fun clear()
 
-    /**
-     * Vérifier si un token est disponible.
-     */
-    suspend fun isAuthenticated(): Boolean = getAccessToken().isNotEmpty()
+    // ═══════════════════════════════════════════════════════════════
+    // BIOMETRIC FLAG
+    // ═══════════════════════════════════════════════════════════════
+
+    /** Active/désactive biométrique pour cet utilisateur */
+    suspend fun setBiometricEnabled(enabled: Boolean)
+
+    /** Vérifie si biométrique activé */
+    suspend fun isBiometricEnabled(): Boolean
+
+    // ═══════════════════════════════════════════════════════════════
+    // STATE FLOW (pour UI réactive)
+    // ═══════════════════════════════════════════════════════════════
+
+    val authStateFlow: StateFlow<AuthState>
 }
 
-/**
- * Factory expect/actual pour créer le cache de tokens approprié à la plateforme.
- * @deprecated Préférer l'injection via Koin DI (single<TokenCache> { AndroidTokenCache(ctx) })
- */
-@Deprecated(
-    message = "Préférer l'injection Koin DI : single<TokenCache> { AndroidTokenCache(ctx) / IOSTokenCache() }",
-    level = DeprecationLevel.WARNING
-)
-expect fun createTokenCache(): TokenCache
+sealed interface AuthState {
+    data class Authenticated(val session: AuthSession) : AuthState
+    object Unauthenticated : AuthState
+}

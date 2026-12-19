@@ -1,42 +1,155 @@
 package com.sect.mobile.shared.di
 
 import com.sect.mobile.shared.domain.repository.examprep.ExamPrepRepository
-import com.sect.mobile.shared.presentation.examprep.audio.ExamPrepAudioViewModel
-import com.sect.mobile.shared.presentation.examprep.documents.ExamPrepDocumentsViewModel
-import com.sect.mobile.shared.presentation.examprep.flashcards.ExamPrepFlashcardsViewModel
-import com.sect.mobile.shared.presentation.examprep.help.ExamPrepHelpViewModel
-import com.sect.mobile.shared.presentation.examprep.home.ExamPrepHomeViewModel
-import com.sect.mobile.shared.presentation.examprep.planning.ExamPrepPlanningViewModel
-import com.sect.mobile.shared.presentation.examprep.practice.ExamPrepPracticeViewModel
-import com.sect.mobile.shared.presentation.examprep.progress.ExamPrepProgressViewModel
-import com.sect.mobile.shared.presentation.examprep.qa.ExamPrepQaViewModel
-import com.sect.mobile.shared.presentation.examprep.reader.ExamPrepReaderViewModel
-import com.sect.mobile.shared.presentation.examprep.review.ExamPrepReviewViewModel
+import com.sect.mobile.shared.domain.usecase.auth.*
+import com.sect.mobile.shared.domain.usecase.devoir.*
+import com.sect.mobile.shared.domain.usecase.epreuve.*
+import com.sect.mobile.shared.domain.usecase.examprep.*
+import com.sect.mobile.shared.presentation.auth.AuthViewModel
+import com.sect.mobile.shared.presentation.base.BaseViewModel
+import com.sect.mobile.shared.presentation.dashboard.DashboardViewModel
+import com.sect.mobile.shared.presentation.examprep.ExamPrepConsolidatedViewModel
+import com.sect.mobile.shared.presentation.messagerie.MessagerieViewModel
+import com.sect.mobile.shared.presentation.correction.CorrectionDetailViewModel
+import com.sect.mobile.shared.presentation.passation.PassationViewModel
+import com.sect.mobile.shared.presentation.profile.ProfileViewModel
+import com.sect.mobile.shared.presentation.travail.TravailViewModel
 import org.koin.dsl.module
 
 /**
- * Koin module for presentation layer.
+ * Koin module for presentation layer (ViewModels).
  *
- * SECT-EXAMPREP-CONTRACT-F1 : ViewModels commonMain pour le module ExamPrep.
- * 11 ViewModels partagés, consommés simultanément par Android (Compose) et iOS (SwiftUI).
- *
- * Pattern : les VMs sont des classes plain Kotlin avec StateFlow (pas de
- * dépendance androidx.lifecycle). Chaque plateforme les wrappe dans son propre
- * cycle de vie :
- * - Android : androidx.lifecycle.ViewModel(viewModelScope) → delegate au commonState
- * - iOS : ObservableObject avec @Published qui observe le StateFlow
+ * Tous les ViewModels sont en `commonMain` (Kotlin pur, StateFlow)
+ * et consommés par Android (koinViewModel) et iOS (Koin inject + ObservableObject wrapper).
  */
 val presentationModule = module {
-    // ── ExamPrep ViewModels (11) ──
-    single { ExamPrepHomeViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepDocumentsViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepReaderViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepPracticeViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepReviewViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepFlashcardsViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepProgressViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepPlanningViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepAudioViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepQaViewModel(get<ExamPrepRepository>()) }
-    single { ExamPrepHelpViewModel(get<ExamPrepRepository>()) }
+    // ── Auth ──
+    viewModel { AuthViewModel(
+        loginUseCase = get(),
+        refreshTokenUseCase = get(),
+        logoutUseCase = get(),
+        getCurrentUserUseCase = get(),
+        biometricAuthUseCase = get(),
+        requestPasswordResetUseCase = get(),
+        confirmPasswordResetUseCase = get(),
+        changePasswordUseCase = get(),
+        restoreSessionUseCase = get(),
+    ) }
+
+    // ── Dashboard ──
+    viewModel { DashboardViewModel(
+        getCurrentUserUseCase = get(),
+        getStatsEtudiantUseCase = get(),
+        getStatsEnseignantUseCase = get(),
+    ) }
+
+    // ── Travail (Épreuves + Devoirs) ──
+    viewModel { TravailViewModel(
+        listEpreuvesUseCase = get(),
+        listDevoirsUseCase = get(),
+        createEpreuveUseCase = get(),
+        createDevoirUseCase = get(),
+    ) }
+
+    // ── ExamPrep Consolidated ──
+    viewModel { ExamPrepConsolidatedViewModel(
+        getAujourdhuiDashboardUseCase = get(),
+        startReviewSessionUseCase = get(),
+        submitReviewAnswerUseCase = get(),
+        getCoursDashboardUseCase = get(),
+        generateFlashcardsUseCase = get(),
+        getFlashcardsUseCase = get(),
+        getProgressionDashboardUseCase = get(),
+        exportProgressionPdfUseCase = get(),
+        startPracticeSessionUseCase = get(),
+        submitPracticeAnswerUseCase = get(),
+        askQuestionUseCase = get(),
+        createStudySessionUseCase = get(),
+        getStudySessionsUseCase = get(),
+        generateAudioUseCase = get(),
+        getAudioListUseCase = get(),
+        createHelpThreadUseCase = get(),
+        getHelpThreadsUseCase = get(),
+        getOutilsDashboardUseCase = get(),
+    ) }
+
+    // ── Messagerie ──
+    viewModel { MessagerieViewModel(
+        listConversationsUseCase = get(),
+        getConversationUseCase = get(),
+        listMessagesUseCase = get(),
+        sendMessageUseCase = get(),
+        editMessageUseCase = get(),
+        deleteMessageUseCase = get(),
+        signalMessageUseCase = get(),
+        toggleReactionUseCase = get(),
+        markAsReadUseCase = get(),
+        setMutedUseCase = get(),
+        createDirectConversationUseCase = get(),
+        getOrCreateIAPrivateConversationUseCase = get(),
+        leaveConversationUseCase = get(),
+        clearConversationUseCase = get(),
+        hideMessagesUseCase = get(),
+        realtimeManager = get(),
+    ) }
+
+    // ── Passation (Examen) ──
+    viewModel { PassationViewModel(
+        startSessionUseCase = get(),
+        submitSessionUseCase = get(),
+        saveReponseUseCase = get(),
+        sendCaptureUseCase = get(),
+        sendIdentityPhotoUseCase = get(),
+        getSurveillanceEventsUseCase = get(),
+        realtimeManager = get(),
+    ) }
+
+    // ── Corrections (Enseignant) ──
+    viewModel { com.sect.mobile.shared.presentation.correction.CorrectionsViewModel(
+        getSessionsACorrigerUseCase = get(),
+        saveGradeUseCase = get(),
+        finalizeCorrectionUseCase = get(),
+        retournerCorrectionUseCase = get(),
+    ) }
+
+    viewModel { CorrectionDetailViewModel(
+        saveGradeUseCase = get(),
+        finalizeCorrectionUseCase = get(),
+        retournerCorrectionUseCase = get(),
+        aiGradeSoumissionUseCase = get(),
+    ) }
+
+    // ── Profil / Settings ──
+    viewModel { ProfileViewModel(
+        // Profil
+        getCurrentUserUseCase = get(),
+        updateProfileUseCase = get(),
+        changePasswordUseCase = get(),
+        uploadAvatarUseCase = get(),
+        // Notifications
+        getNotificationPreferencesUseCase = get(),
+        updateNotificationPreferencesUseCase = get(),
+        // Sécurité
+        getSecuritySettingsUseCase = get(),
+        updateSecuritySettingsUseCase = get(),
+        getActiveSessionsUseCase = get(),
+        revokeSessionUseCase = get(),
+        revokeAllSessionsUseCase = get(),
+        getLoginHistoryUseCase = get(),
+        // Abonnements
+        getSubscriptionUseCase = get(),
+        getSubscriptionStatusUseCase = get(),
+        getPlansUseCase = get(),
+        createSubscriptionUseCase = get(),
+        cancelSubscriptionUseCase = get(),
+        downgradeSubscriptionUseCase = get(),
+        renewSubscriptionUseCase = get(),
+        initiatePaymentUseCase = get(),
+        getInvoicesUseCase = get(),
+        downloadInvoiceUseCase = get(),
+        getSubscriptionStatusUseCase = get(),
+        // Apparence
+        getAppearanceSettingsUseCase = get(),
+        updateAppearanceSettingsUseCase = get(),
+    ) }
 }

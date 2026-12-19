@@ -70,3 +70,27 @@ data class CorrectionQuestion(
     val type: String?,
     val enonce: String?
 )
+
+/**
+ * Question pour la correction (avec réponse correcte pour l'enseignant).
+ * Utilisé dans CorrectionDetailScreen.
+ */
+data class QuestionForGrading(
+    val id: String,
+    val questionId: String,
+    val chapterId: String?,
+    val documentId: String?,
+    val enonce: String,
+    val type: String,
+    val propositions: List<String>,
+    val reponseCorrecte: List<String>,
+    val difficulte: String,
+    val bareme: Double,
+    val themes: List<String>,
+    val reponseEtudiant: String?,
+    val score: Double?,           // note attribuée (null = non noté)
+    val commentaire: String?,     // feedback enseignant
+    val noteIA: Double?,          // suggestion IA
+    val justificationIA: String?, // justification IA
+    val ordre: Int,
+)
