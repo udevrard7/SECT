@@ -566,9 +566,11 @@ func (r *ExamPrepRepository) MarkReviewed(ctx context.Context, itemID string, qu
 			newInterval = 1
 		}
 
+		// 42P08 fix : make_interval (typage univoque) au lieu de ($2 || ' days') —
+		// types incohérents déduits pour $2 → SRS en échec permanent.
 		_, err = tx.Exec(ctx, `
                         UPDATE "ReviewItem" SET "interval" = $2, "easeFactor" = $3, "repetitions" = $4,
-                                "nextReviewAt" = CURRENT_TIMESTAMP + ($2 || ' days')::interval,
+                                "nextReviewAt" = CURRENT_TIMESTAMP + make_interval(days => $2),
                                 "lastReviewedAt" = CURRENT_TIMESTAMP, "updatedAt" = CURRENT_TIMESTAMP
                         WHERE "id" = $1
                 `, itemID, newInterval, newEase, newRepetitions)
@@ -923,7 +925,7 @@ func (r *ExamPrepRepository) SubmitPractice(ctx context.Context, userID string, 
                                         "interval", "easeFactor", "repetitions", "nextReviewAt",
                                         "lastReviewedAt", "createdAt", "updatedAt")
                                 VALUES ($1, $2, $3, $4, $5, $6, $7,
-                                        CURRENT_TIMESTAMP + ($5 || ' days')::interval,
+                                        CURRENT_TIMESTAMP + make_interval(days => $5),
                                         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                         `, reviewID, userID, chapID, input.QuestionID, newInterval, newEase, newReps); err != nil {
 				slog.Error("SubmitPractice: échec INSERT ReviewItem (best-effort — tentative conservée)",
@@ -948,7 +950,7 @@ func (r *ExamPrepRepository) SubmitPractice(ctx context.Context, userID string, 
                                         "interval" = $2,
                                         "easeFactor" = $3,
                                         "repetitions" = $4,
-                                        "nextReviewAt" = CURRENT_TIMESTAMP + ($2 || ' days')::interval,
+                                        "nextReviewAt" = CURRENT_TIMESTAMP + make_interval(days => $2),
                                         "lastReviewedAt" = CURRENT_TIMESTAMP,
                                         "updatedAt" = CURRENT_TIMESTAMP
                                 WHERE "id" = $1
