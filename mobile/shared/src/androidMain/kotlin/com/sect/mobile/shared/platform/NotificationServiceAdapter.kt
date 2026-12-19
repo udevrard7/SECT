@@ -112,7 +112,7 @@ class AndroidNotificationService(
         try {
             // Get the API base URL from SharedPreferences or use default
             val apiBaseUrl = prefs.getString("api_base_url", null)
-                ?: "https://sect-zead.onrender.com"
+                ?: "https://api.sect.ftci.fr"
 
             // Get the Ktor HttpClient from Koin DI
             val client = org.koin.mp.KoinPlatform.getKoin().get<HttpClient>()

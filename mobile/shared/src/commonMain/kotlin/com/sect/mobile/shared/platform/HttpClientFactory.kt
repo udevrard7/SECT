@@ -16,7 +16,7 @@ import io.ktor.client.*
  * Usage via Koin:
  *   val factory: HttpClientFactory = get()
  *   val client = factory.create(
- *       baseUrl = "https://sect-zead.onrender.com",
+ *       baseUrl = "https://api.sect.ftci.fr",
  *       tokenProvider = { tokenCache.getAccessToken() },
  *       refreshHandler = { authApi.refresh(refreshToken).accessToken }
  *   )
@@ -28,7 +28,7 @@ interface HttpClientFactory {
     /**
      * Create a configured HttpClient.
      *
-     * @param baseUrl Base URL of the SECT backend (e.g., https://sect-zead.onrender.com)
+     * @param baseUrl Base URL of the SECT backend (e.g., https://api.sect.ftci.fr)
      * @param tokenProvider Function that returns the current JWT access token (from cache)
      * @param refreshHandler Function to refresh an expired token
      * @return Configured HttpClient ready for API calls

@@ -249,7 +249,7 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
     private func getApiBaseUrl() -> String? {
         // Use the same API URL as the shared module
         return ProcessInfo.processInfo.environment["API_BASE_URL"] 
-            ?? "https://sect-zead.onrender.com"
+            ?? "https://api.sect.ftci.fr"
     }
     
     private func getCurrentUserId() -> String? {

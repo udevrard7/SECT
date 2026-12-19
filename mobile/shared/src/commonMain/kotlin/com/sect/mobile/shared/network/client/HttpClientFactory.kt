@@ -10,7 +10,7 @@ import io.ktor.client.engine.*
  * Crée un HttpClient Ktor configuré pour communiquer avec le backend Go SECT.
  *
  * @param engine Engine HTTP spécifique à la plateforme (OkHttp pour Android, Darwin pour iOS)
- * @param baseUrl URL de base du backend (ex: https://sect-zead.onrender.com)
+ * @param baseUrl URL de base du backend (ex: https://api.sect.ftci.fr)
  * @param tokenProvider Fonction qui retourne le JWT access token courant (depuis le cache)
  * @param refreshHandler Fonction pour rafraîchir le token expiré
  */

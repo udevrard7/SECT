@@ -47,8 +47,10 @@ import org.koin.mp.KoinPlatform
  */
 val iosPlatformModule = module {
     // -- Configuration --
+    // SECT-MOBILE-PROD-1 : l'app mobile consomme le MÊME backend que l'app web.
+    // L'app web (Vercel) proxie /api/* vers https://api.sect.ftci.fr (VM2 OCI + Caddy).
     single<String>(named("apiBaseUrl")) {
-        "https://sect-zead.onrender.com"
+        "https://api.sect.ftci.fr"
     }
 
     // -- Platform-specific singletons --

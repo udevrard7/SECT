@@ -2,7 +2,7 @@
 <network-security-config>
     <!-- Production domains: HTTPS only, cleartext (HTTP) strictly forbidden -->
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="true">sect-zead.onrender.com</domain>
+        <domain includeSubdomains="true">api.sect.ftci.fr</domain>
         <domain includeSubdomains="true">sect-app.vercel.app</domain>
     </domain-config>
 

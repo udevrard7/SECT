@@ -191,7 +191,7 @@ class AndroidTokenProvider(
         }
     }
 
-    private fun getBaseUrl(): String = "https://sect-zead.onrender.com"
+    private fun getBaseUrl(): String = "https://api.sect.ftci.fr"
 }
 
 private data class AuthResponse(

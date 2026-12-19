@@ -103,7 +103,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Link(destination: URL(string: "https://sect-zead.onrender.com")!) {
+                    Link(destination: URL(string: "https://api.sect.ftci.fr")!) {
                         Label("Site web", systemImage: "globe")
                     }
                 }

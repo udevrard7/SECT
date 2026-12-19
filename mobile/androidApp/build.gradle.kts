@@ -52,11 +52,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            buildConfigField("String", "API_BASE_URL", "\"https://sect-zead.onrender.com\"")
+            buildConfigField("String", "API_BASE_URL", "\"https://api.sect.ftci.fr\"")
         }
         debug {
             isMinifyEnabled = false
-            buildConfigField("String", "API_BASE_URL", "\"https://sect-zead.onrender.com\"")
+            buildConfigField("String", "API_BASE_URL", "\"https://api.sect.ftci.fr\"")
         }
     }
 

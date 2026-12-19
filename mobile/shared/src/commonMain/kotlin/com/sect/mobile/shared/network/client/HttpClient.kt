@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit
 // ═══════════════════════════════════════════════════════════════
 
 data class HttpClientConfig(
-    val baseUrl: String = "https://sect-zead.onrender.com",
+    val baseUrl: String = "https://api.sect.ftci.fr",
     val connectTimeoutMs: Long = 15_000,
     val requestTimeoutMs: Long = 30_000,
     val socketTimeoutMs: Long = 30_000,
@@ -72,9 +72,9 @@ data class HttpClientConfig(
             enableLogging = true,
         )
 
-        /** Config production */
+        /** Config production — même backend que l'app web (Vercel → api.sect.ftci.fr / VM2 OCI) */
         val PROD = HttpClientConfig(
-            baseUrl = "https://sect-zead.onrender.com",
+            baseUrl = "https://api.sect.ftci.fr",
             enableLogging = false,
         )
     }

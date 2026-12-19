@@ -213,7 +213,7 @@ class MessagerieViewModel: ObservableObject {
         }
 
         let streamPath = "/api/messagerie/stream"
-        let fullUrl = "https://sect-zead.onrender.com\(streamPath)"
+        let fullUrl = "https://api.sect.ftci.fr\(streamPath)"
 
         sseTask = Task { [weak self] in
             var request = URLRequest(url: URL(string: fullUrl)!)
