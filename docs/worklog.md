@@ -9598,8 +9598,17 @@ lieu d'embrouiller. Décision actée : **ADR-0015**. Validé par l'exploitant
     par git (`git check-ignore` rc=1).
 - VM2 : `HONEYTOKENS` (3 leurres) + `ALERTING_EMAIL_TO=ulrichdouh@gmail.com`
   ajoutés dans `/opt/sect/sect.env` ; redéploiement pipeline natif.
-- E2E prod : en cours de vérification après déploiement (JWT forgé +
-  clé littérale → 401 normal + alertes Discord/email attendues).
-- **Statut : détection d'exfiltration déployée, E2E en cours.
-  ADR-0015 (rejet code leurre / adoption honeytoken) acté.
-  Runbook incident : ADR-0015 §6.**
+- **E2E prod (19/12, 01:31 UTC — SUCCESS)** : boot « honeytokens chargés
+  (ADR-0015) » litteraux=2 secrets_jwt=1. JWT forgé avec le secret leurre
+  (role=ADMIN prétendu) sur /api/me → **401 habituel** (indiscernable) +
+  alerte `legacy-config-bak-jwt` kind=jwt-forgery avec claims forensiques
+  (forged_role=ADMIN, forged_sub=admin-root) + **email Resend envoyé**
+  (message_id 01a28bec-d00b…). Clé littérale → 401 + alerte
+  `legacy-config-bak-key` + **email envoyé**. Discord : configué, aucun
+  échec d'envoi journalisé. Re-présentation → **cooldown OK** (WARN
+  « occurrence journalisée », pas de doublon email). Bonus : ALERTING_
+  EMAIL_TO active aussi l'email du worker d'alerting ADR-0012
+  (emailReady:true au boot).
+- **Statut : détection d'exfiltration OPÉRATIONNELLE en production,
+  canaux Discord + email vérifiés par test réel. ADR-0015 (rejet code
+  leurre / adoption honeytoken) acté. Runbook incident : ADR-0015 §6.**
