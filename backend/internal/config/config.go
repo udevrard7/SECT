@@ -110,6 +110,14 @@ type Config struct {
 	// Resend pour les transactionnels (reset password, invitations, factures).
 	DiscordWebhookURL string // DISCORD_WEBHOOK_URL
 
+	// ADR-0015 (SECT-HONEYTOKEN-1) : honeytokens — détection d'exfiltration.
+	// Identifiants leurres SYNTHÉTIQUES plantés dans le dépôt ; toute requête
+	// qui en présente un contre l'API déclenche une alerte (Discord + email).
+	// Format : « label=kind:value » séparé par des virgules, kinds : key
+	// (littéral Bearer/cookie) et jwt (faux JWT_SECRET → tokens forgés).
+	// Vide = détection désactivée (dev). Cf. internal/security/honeytoken.go.
+	HoneytokensRaw string // HONEYTOKENS
+
 	// SECT-OCI-HYBRID-1 : mode standby API-only. L'architecture hybride
 	// OCI (primaire, 13 workers actifs) + Render (standby chaud, 0 trafic)
 	// exige que l'instance de STANDBY ne fasse PAS tourner les workers
@@ -230,6 +238,9 @@ func Load() (*Config, error) {
 		AlertingEmailTo: getEnv("ALERTING_EMAIL_TO", ""),
 		// SECT-MONITORING-DISCORD-1 : canal principal de l'alerting.
 		DiscordWebhookURL: getEnv("DISCORD_WEBHOOK_URL", ""),
+
+		// ADR-0015 (SECT-HONEYTOKEN-1) : honeytokens (vide = désactivé).
+		HoneytokensRaw: getEnv("HONEYTOKENS", ""),
 
 		// SECT-OCI-HYBRID-1 : workers de fond activés par défaut.
 		WorkersEnabled: getEnvBool("WORKERS_ENABLED", true),

@@ -9558,3 +9558,48 @@ migrer vers la table jobs ») ; exécution IA restée Go conformément au
 rapport. Incident extérieur signalé au passage : domaine sect.ci
 NXDOMAIN au registre .ci (expiration vraisemblable) — alerte [URGENT]
 envoyée sur le webhook ops ; backend VM2 sain, incident purement DNS.**
+
+## SECT-HONEYTOKEN-1 — honeytokens : détection d'exfiltration, alertes Discord + email (19 décembre 2026)
+
+**Contexte** : l'exploitant a soumis une analyse « code leurre » (4 variantes :
+full-stack, backend Go+Rust, protections .aiignore, interrupteur branches/
+Actions). Avis rendu : **rejet du code leurre** (contradiction crédibilité ×
+zéro-impact — le marqueur de build s'auto-dénonce ; taxe permanente sur le
+workflow IA ; danger réel de la variante Actions qui redéploierait VM2 à
+chaque bascule) et **adoption du honeytoken** — seul variant qui détecte au
+lieu d'embrouiller. Décision actée : **ADR-0015**. Validé par l'exploitant
+(« je valide cela… alerte via mail et webhook discord »).
+
+**Livraison (SECT-HONEYTOKEN-1)** :
+
+- `backend/internal/security/honeytoken.go` (nouveau package) :
+  - Détection en middleware de DEUX kinds de leurres (env `HONEYTOKENS`,
+    format `label=kind:value`) — `key` (match littéral Bearer/cookie) et
+    `jwt` (**faux JWT_SECRET** : tout JWT dont la signature HMAC vérifie
+    sous un secret leurre = tentative de forge après vol de config —
+    cible n°1 d'un voleur de dépôt ; claims forgées role/sub jointes).
+  - **Indiscernable** : alerte puis parcours normal de la requête (401
+    habituel) — rien ne révèle la détection.
+  - Alertes : réutilise les canaux ADR-0012 — **Discord** (`DISCORD_
+    WEBHOOK_URL`, embed rouge footer « SECT Security ») + **email**
+    (`ALERTING_EMAIL_TO`, mailer Resend>SMTP>Log). Jamais le token dans
+    l'alerte : empreinte sha256-8hex, IP (X-Forwarded-For), path, UA.
+  - Anti-spam 1 alerte/label/15 min (occurrences en cooldown journalisées),
+    fail-open, entrées malformées journalisées-ignorées.
+- Câblage : `config.HoneytokensRaw` + `main.go` (alerter + détecteur,
+  handler `Logging(honeyDetector.Middleware(server))`). Build + vet OK.
+- **Leurres plantés** (tableau de corrélation ADR-0015 §4 — ne pas modifier
+  ces fichiers sans l'ADR) :
+  - `deploy/legacy/sect-prod-config.2024-11.bak` → labels
+    `legacy-config-bak-jwt` (JWT_SECRET) + `legacy-config-bak-key`.
+  - `ops/sect-env-backup-2025-01.txt` → label `ops-env-backup-key`.
+  - Valeurs = variables synthétiques (`sect_sk_` + hex, hex64) — aucun
+    pattern scanner (push protection/GitGuardian) ; vérifié non-ignorés
+    par git (`git check-ignore` rc=1).
+- VM2 : `HONEYTOKENS` (3 leurres) + `ALERTING_EMAIL_TO=ulrichdouh@gmail.com`
+  ajoutés dans `/opt/sect/sect.env` ; redéploiement pipeline natif.
+- E2E prod : en cours de vérification après déploiement (JWT forgé +
+  clé littérale → 401 normal + alertes Discord/email attendues).
+- **Statut : détection d'exfiltration déployée, E2E en cours.
+  ADR-0015 (rejet code leurre / adoption honeytoken) acté.
+  Runbook incident : ADR-0015 §6.**

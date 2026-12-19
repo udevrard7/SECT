@@ -1,0 +1,22 @@
+# ==================================================================
+# SECT — ARCHIVE PRODUCTION (migration Render → OCI, nov. 2024)
+# Sauvegarde de /opt/sect/sect.env avant rotation des secrets.
+# À conserver jusqu'à validation complète de la rotation côté OCI.
+# NE PAS SUPPRIMER — référence pour le rollback Render.
+# ==================================================================
+ENVIRONMENT=production
+PORT=8090
+
+# Neon (pooler eu-central-1 — instance pré-rotation)
+NEON_DATABASE_URL=postgresql://sect_legacy:Backup2024xZ@ep-legacy-archive-42.eu-central-1.aws.neon.tech/neondb?sslmode=require
+NEON_DIRECT_URL=postgresql://sect_legacy:Backup2024xZ@ep-legacy-archive-42.eu-central-1.aws.neon.tech/neondb?sslmode=require
+
+# Signature JWT (HMAC-SHA256) — secret pré-rotation
+JWT_SECRET=3c3d5c3ea0201c540a3e04672db1771e189d9c318dadee01cfeb176884e158ff
+
+# Clé de service admin (scripts ops internes, header Authorization: Bearer)
+SECT_ADMIN_SERVICE_KEY=sect_sk_55acba5e898872e63001e8f9d03b2039
+
+# Envoyeur transactionnel (domaine vérifié)
+RESEND_FROM_EMAIL=noreply@sect.ftci.fr
+APP_BASE_URL=https://sect-app.vercel.app

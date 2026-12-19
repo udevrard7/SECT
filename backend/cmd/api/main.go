@@ -21,6 +21,7 @@ import (
 	"github.com/udevrard7/sect/backend/internal/monitoring"
 	"github.com/udevrard7/sect/backend/internal/notification"
 	"github.com/udevrard7/sect/backend/internal/repository"
+	"github.com/udevrard7/sect/backend/internal/security"
 	"github.com/udevrard7/sect/backend/internal/storage"
 	httptransport "github.com/udevrard7/sect/backend/internal/transport/http"
 	"github.com/udevrard7/sect/backend/internal/tts"
@@ -298,6 +299,15 @@ func main() {
 
 	// 4. Configurer le serveur HTTP
 	authMiddleware := middleware.Auth(signer)
+
+	// ADR-0015 (SECT-HONEYTOKEN-1) : détection d'exfiltration par honeytokens.
+	// Identifiants leurres plantés dans le dépôt — toute présentation contre
+	// l'API (Bearer/cookie, clé littérale ou JWT forgé avec un faux secret)
+	// déclenche une alerte Discord + email, sans jamais modifier la réponse
+	// (indiscernable d'un token invalide ordinaire). Réutilise les canaux
+	// d'alerting existants (DISCORD_WEBHOOK_URL / ALERTING_EMAIL_TO + mailer).
+	honeyAlerter := security.NewAlerter(cfg.DiscordWebhookURL, cfg.AlertingEmailTo, mailSvc, logger)
+	honeyDetector := security.NewDetector(cfg.HoneytokensRaw, honeyAlerter, logger)
 
 	// ADR-0012 §4 (monitoring P5) : configuration des canaux d'alerting —
 	// exposée à l'UI (GET /api/monitoring/rules → channels) et réutilisée par
@@ -679,7 +689,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:         ":" + cfg.Port,
-		Handler:      middleware.Logging(logger)(server),
+		Handler:      middleware.Logging(logger)(honeyDetector.Middleware(server)),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,

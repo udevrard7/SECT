@@ -1,0 +1,14 @@
+SECT — extrait de /opt/sect/sect.env (VM2 OCI)
+Date d'archive : 2025-01-12 — intervention failover Render → OCI
+Contexte : secours si perte de sect.env sur la VM (runbook oci-hybrid-runbook.md §4).
+
+--- début extrait ---
+ENVIRONMENT=production
+DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/[masqué-archive]/[masqué-archive]
+# Clé de service admin — rotation janv. 2025 (remplace sect_sk_55ac… de nov. 2024)
+SECT_ADMIN_SERVICE_KEY=sect_sk_e2f626d4c476e43f4522a8699015e021
+RESEND_API_KEY=re_[masqué-archive]
+--- fin extrait ---
+
+Note : les valeurs masquées ([masqué-archive]) ont été retirées de cette copie
+pour l'archivage. Les clés ci-dessus suffisent pour les scripts ops internes.
