@@ -9612,3 +9612,53 @@ lieu d'embrouiller. Décision actée : **ADR-0015**. Validé par l'exploitant
 - **Statut : détection d'exfiltration OPÉRATIONNELLE en production,
   canaux Discord + email vérifiés par test réel. ADR-0015 (rejet code
   leurre / adoption honeytoken) acté. Runbook incident : ADR-0015 §6.**
+
+## EXAM-PREP-FIXES-1 — flashcards + génération d'entraînement « erreur interne » (19 décembre 2026)
+
+**Signalement exploitant** : (1) /exam-prep — création de flashcard échoue
+« erreur interne » ; (2) entraînement — génération de questions impossible
+« erreur interne ». Diagnostic par logs VM2 (cas `default` de MapDomainError)
+— deux causes racines distinctes + une troisième découvert en E2E.
+
+**1. Flashcards — RLS (migration 000146)** :
+`create flashcard: new row violates row-level security policy for table
+"Flashcard" (42501)`. Les policies 000024 exigent document_owned_by_me() —
+un étudiant n'est JAMAIS owner (documents uploadés par les enseignants).
+Fix : branche is_etudiant() (document dans une UE de sa filière) sur
+Flashcard_modify (WITH CHECK) + Flashcard_select, symétrique à 000034.
+
+**2. Entraînement — enum invalide (fix Go)** :
+`invalid input value for enum "Difficulte": "MIXTE" (22P02)`. Le frontend
+envoie par défaut difficulté=MIXTE, injecté tel quel dans le WHERE du cache
+QUESTION-BANK-1. Fix handler : valeur hors enum (dont MIXTE) = AUCUN filtre
+SQL + prompt IA « difficulté variée » (parsePracticeResponse valide chaque
+difficulté retournée contre l'enum).
+
+**3. (découvert en E2E) Visibilité des questions — RLS (migration 000147)** :
+après génération réussie (inserted=3), question-bank renvoyait 0 question :
+Question_select ne prévoyait pour is_etudiant() QUE les questions d'épreuve
+(SessionPassation). Fix : branche étudiant étendue — questions propres
+(auteurId = moi) + questions des documents de sa filière (banque partagée,
+même règle que 000034/000146). Effet bonus : le cache QUESTION-BANK-1
+fonctionne enfin pour les étudiants (avant : chaque demande payait un appel
+IA pour un résultat invisible).
+
+**Application** : migrations appliquées en psql transactionnel côté VM2
+(propriétaire neondb_owner) — schema_migrations est vide sur cette base
+(migrations historiques appliquées hors golang-migrate), un `migrate up`
+rejouerait tout depuis 000001 : ne pas utiliser sans reconciliation.
+
+**E2E prod (JWT étudiant réel, 19/12 02:22 UTC — SUCCESS)** :
+- Flashcard sur document enseignant → **HTTP 201** (recto/verso IA générés) ;
+  flashcard de test nettoyée ensuite (ReviewItem + Flashcard).
+- practice/generate difficulté=MIXTE → **202 EN_COURS** → worker :
+  « generated:3 inserted:3 » (gemini-3-flash-preview, 13 s).
+- question-bank → **5 questions visibles** (FACILE/MOYEN/DIFFICILE/EXPERT —
+  le prompt MIXTE répartit réellement).
+- Regénération → **200 PRET instantané** (cache QUESTION-BANK-1 servi sans
+  appel IA). /api/questions reste 403 pour étudiants (endpoint enseignant,
+  hors périmètre ; le frontend utilise /api/exam-prep/question-bank).
+
+**Statut : les deux parcours signalés sont réparés et vérifiés en prod ;
+la visibilité étudiante des questions d'entraînement (bug bloquant la
+feature de bout en bout) est corrigée au passage.**
