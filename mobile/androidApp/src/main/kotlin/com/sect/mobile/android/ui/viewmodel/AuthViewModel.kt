@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.sect.mobile.shared.domain.model.AuthSession
 import com.sect.mobile.shared.domain.model.User
 import com.sect.mobile.shared.domain.repository.SECTRepositoryInterface
+import com.sect.mobile.shared.network.api.AndroidAppVersionDto
+import com.sect.mobile.shared.network.api.AppApi
 import com.sect.mobile.shared.notification.PushSubscriptionManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +18,8 @@ import kotlinx.coroutines.launch
 
 class AuthViewModel(
     private val repository: SECTRepositoryInterface,
-    private val pushSubscriptionManager: PushSubscriptionManager
+    private val pushSubscriptionManager: PushSubscriptionManager,
+    private val appApi: AppApi
 ) : ViewModel() {
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.CheckingToken)
@@ -31,8 +34,33 @@ class AuthViewModel(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    // SECT-MOBILE-RESTORE-2 : mise à jour disponible (distribution directe —
+    // la version courante vit côté backend, GET /api/app/android).
+    private val _updateAvailable = MutableStateFlow<AndroidAppVersionDto?>(null)
+    val updateAvailable: StateFlow<AndroidAppVersionDto?> = _updateAvailable.asStateFlow()
+
     init {
         checkAuth()
+    }
+
+    /**
+     * SECT-MOBILE-RESTORE-2 : sonde de mise à jour (distribution directe).
+     * Compare le versionCode courant à celui servi par le backend ; une
+     * version plus récente → bannière « Télécharger » au LoginScreen.
+     * Best-effort silencieux : une sonde en échec (hors-ligne, API muette)
+     * ne perturbe JAMAIS le login.
+     */
+    fun checkAppUpdate(currentVersionCode: Int) {
+        viewModelScope.launch {
+            try {
+                val version = appApi.androidVersion()
+                if (version.versionCode > currentVersionCode) {
+                    _updateAvailable.value = version
+                }
+            } catch (_: Exception) {
+                // Hors-ligne ou backend indisponible : rien à proposer.
+            }
+        }
     }
 
     /**

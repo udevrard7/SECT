@@ -27,4 +27,6 @@ val networkModule = module {
     single<CorrectionApi> { CorrectionApi(get()) }
     // SECT-EXAMPREP-CONTRACT-1 : API ExamPrep (28 endpoints)
     single<ExamPrepApi> { ExamPrepApi(get()) }
+    // SECT-MOBILE-RESTORE-2 : version de l'app (distribution directe, update-check)
+    single<AppApi> { AppApi(get()) }
 }

@@ -118,7 +118,7 @@ fun ProfileScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "SECT Mobile v1.0.0", 
+                                "SECT Mobile v" + com.sect.mobile.android.BuildConfig.VERSION_NAME, 
                                 style = MaterialTheme.typography.bodySmall, 
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

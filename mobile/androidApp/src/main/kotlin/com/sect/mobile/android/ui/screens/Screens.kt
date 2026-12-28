@@ -17,6 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
+import com.sect.mobile.android.BuildConfig
 import com.sect.mobile.android.ui.viewmodel.*
 import com.sect.mobile.shared.domain.enum.Role
 import com.sect.mobile.shared.domain.enum.StatutEpreuve
@@ -147,6 +151,12 @@ fun LoginScreen(
     val error by viewModel.loginError.collectAsState()
     val authState by viewModel.authState.collectAsState()
 
+    // SECT-MOBILE-RESTORE-2 : distribution directe — sonde de mise à jour au
+    // démarrage (best-effort silencieux) + bannière si version plus récente.
+    val updateAvailable by viewModel.updateAvailable.collectAsState()
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { viewModel.checkAppUpdate(BuildConfig.VERSION_CODE) }
+
     LaunchedEffect(authState) {
         when (authState) {
             is AuthState.Authenticated -> onLoginSuccess()
@@ -164,6 +174,45 @@ fun LoginScreen(
 
     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // SECT-MOBILE-RESTORE-2 : bannière mise à jour (distribution directe
+            // SANS Store — le téléchargement se fait depuis la page du dépôt).
+            updateAvailable?.let { version ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "Nouvelle version ${version.versionName} disponible",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "L'application se met à jour en téléchargeant la nouvelle version.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                // Ouvre la page de téléchargement (navigateur) :
+                                // l'installation d'un APK relève du gestionnaire
+                                // de fichiers Android, pas de l'app elle-même.
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(version.apkUrl))
+                                )
+                            }
+                        ) {
+                            Text("Télécharger la mise à jour")
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+
             // Logo
             Text("SECT", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             Text("Système d'Évaluation Casse-Tête", style = MaterialTheme.typography.bodySmall)

@@ -7,6 +7,7 @@ import com.sect.mobile.shared.data.cache.AndroidPreferencesCache
 import com.sect.mobile.shared.data.cache.PreferencesCache
 import com.sect.mobile.shared.domain.repository.SECTRepositoryInterface
 import com.sect.mobile.shared.network.realtime.MessagerieRealtimeService
+import com.sect.mobile.shared.network.api.AppApi
 import com.sect.mobile.shared.network.api.AuthApi
 import com.sect.mobile.shared.notification.PushSubscriptionManager
 import com.sect.mobile.shared.platform.AndroidBiometricAuth
@@ -97,7 +98,7 @@ val appModule = module {
     single<CoroutineScope> { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
 
     // ── Android ViewModels (depend on SECTRepositoryInterface, not SECTRepository) ──
-    viewModel { AuthViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>()) }
+    viewModel { AuthViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>(), get<AppApi>()) } // SECT-MOBILE-RESTORE-2 : + update-check (distribution directe)
     viewModel { DashboardViewModel(get<SECTRepositoryInterface>()) }
     viewModel { EpreuveViewModel(get<SECTRepositoryInterface>()) }
     viewModel { PassationViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>()) }

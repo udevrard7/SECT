@@ -4,7 +4,7 @@ plugins {
     kotlin("android") version "2.4.21" apply false
     id("com.android.application") version "8.11.0" apply false
     id("com.android.library") version "8.11.0" apply false
-    id("org.jetbrains.kotlin.plugin.serialization") version "2.3.21" apply false
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21" apply false // SECT-MOBILE-RESTORE-2 : aligné sur Kotlin 2.4.21 (bump Dependabot partiel)
     id("org.jetbrains.compose") version "1.12.2" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
     id("app.cash.sqldelight") version "2.4.0" apply false
