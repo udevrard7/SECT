@@ -9886,3 +9886,66 @@ production, (2) règle d'alerte non seedée, (3) similarity.epreuve sans repli,
   et la règle couvrent déjà l'alerte.
 - La règle ne peut se déclencher que sur l'instance primaire (worker Rust
   présent) ; sur le standby Render le disjoncteur reste fermé (0).
+
+## SECT-MOBILE-RESTORE-1 — App mobile KMP : état des lieux, restauration du dernier état compilable, APK de test, feuille de route (28 décembre 2026)
+
+### 1. Demande
+
+Attaquer l'app mobile KMP : (1) vérifier ce qui reste avant la mise en production,
+(2) compiler depuis GitHub pour obtenir des fichiers téléchargeables installables sur un
+vrai téléphone, (3) analyser les étapes restantes et dresser une feuille de route pour la
+mise en production à l'échelle.
+
+### 2. Constat
+
+- La CI mobile **échouait sur chaque push depuis le 19 décembre** (7 runs) ; la seule Release
+  datait du 29 septembre (`v0.1.0`). La livraison du 19 déc. (`9cc58ff7..2882f491`, +25 903 l.
+  sur 172 fichiers : « rebuild iOS Phase 1-9 », offline-first SQLDelight, SECT-MOBILE-PROD-1..7)
+  n'avait **jamais été compilée** : génération SQLDelight en échec (`//` non supportés, virgules
+  traînantes) puis **2 501 erreurs Kotlin** sur ~70 fichiers (API inexistantes `postResult`,
+  fichiers manquants `AuthDto`/`InstantDto`, erreurs de SYNTAXE, `Result` maison en collision
+  avec `kotlin.Result`, Compose absent du module partagé, repositories inexistants).
+- Reproduit en local (JDK 17 + SDK 36 + Gradle 8.14 installés dans le sandbox) et
+  diagnostiqué sur les logs CI : `OfflineSchema.sq:1:0 <stmt identifier clojure real>
+  expected, got '/'`.
+- Job iOS annulé à l'instant même : **« The configuration 'macos-14-arm64-us-default' is not
+  supported »** (image runner macOS 14 retirée) — pas un problème de quota.
+
+### 3. Livré
+
+- **Restauration** (`9121948b`) : `mobile/` ramené à `6a4bfea4` (27 oct., dernier état de main
+  prouvé vert en CI, invariant jusqu'à la livraison) ; orphelins de racine `shared/` et `iosApp/`
+  retirés ; livraison archivée sur **`archive/mobile-offline-first-2026-12`** (+ correctif
+  SQLDelight : génération OK, 2 501 erreurs Kotlin restantes — à réintégrer feature par
+  feature). Fastlane + métadonnées Stores (PROD-5/6) conservés.
+- **Alignement production** (reprise de PROD-1) : 12 occurrences `sect-zead.onrender.com` →
+  `api.sect.ftci.fr` + domaine `network_security_config` ; `versionCode 2`, `versionName 1.0.0-rc1`.
+- **Vérifications locales** : `:shared:compileDebugKotlinAndroid` ✓, `:androidApp:assembleDebug` ✓
+  (28,9 Mo), `:shared:allTests` + `:androidApp:testDebugUnitTest` ✓ (76 tests, 0 échec).
+- **CI GitHub** (run 52216955813) : « Vérifier Shared KMP » ✓ (premier succès depuis le 19 déc.),
+  « Build Android APK » ✓ (`assembleRelease` signé).
+- **APK de test téléchargeable** : pré-release GitHub **`mobile-v1.0.0-rc1`** (tag ne
+  déclenchant AUCUN workflow Stores), `SECT-android-1.0.0-rc1-release.apk` — 14,4 Mo, minifié,
+  signé `CN=SECT Mobile, O=SECT, C=CI` (SHA-256 `ad358ad5…40e1`), Android 8+ / API 26 ;
+  copie dans `download/` du poste.
+- **Runners** : `macos-14` → `macos-15` dans `mobile-ci.yml`, `mobile-release.yml`,
+  `mobile-deploy.yml` (validation par le run suivant).
+- **Métadonnées Stores** : URLs `sect-app.vercel.app` → `https://sect.ftci.fr` (privacy,
+  support, site) — la page `privacy` reste À CRÉER côté web.
+- **Feuille de route** : `docs/mobile-roadmap-production.md` — état des lieux, 11 points
+  bloquants (B1-B11), Phase 0 stabilisation (pinning avec empreintes réelles calculées,
+  versions de plugins), Phase 1 parité avec le web (ordre de priorité des réintégrations),
+  Phase 2 conformité Stores/légal (comptes, signature, privacy, suppression de compte,
+  Data safety, App Privacy), Phase 3 distribution progressive, Phase 4 exploitation, 6
+  décisions exploitant, définition de « terminé ».
+
+### 4. Points d'attention laissés à l'exploitant
+
+- Secrets absents : Apple (`APPLE_CERT_B64`, `APPLE_CERT_PASSWORD`,
+  `APPLE_PROVISION_PROFILE_B64`, `APPLE_PROVISION_UUID`) et Play (`PLAY_STORE_JSON_KEY_BASE64`)
+  → aucun déploiement Store possible ; `DEVELOPMENT_TEAM`/`teamID` vides.
+- Pinning = placeholder inactif (fail-open) sur les deux plateformes ; empreintes prod
+  calculées (intermédiaire LE « YE1 » + racine recommandées, feuille à ne PAS pincer seule).
+- Page `https://sect.ftci.fr/privacy` inexistante (rejet Stores), suppression de compte in-app
+  absente, permissions `SCHEDULE_EXACT_ALARM`/`FOREGROUND_SERVICE_DATA_SYNC` non justifiées,
+  collecte Firebase Analytics activée sans consentement.
