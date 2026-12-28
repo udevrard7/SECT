@@ -44,7 +44,7 @@ Stores ont été conservés.
 | B3 | **Compte Google Play : clé API absente** (`PLAY_STORE_JSON_KEY_BASE64`) | Aucun téléversement Play (pistes fermées/production) | §3.2 |
 | B4 | **Certificate pinning = placeholder inactif** (Android et iOS, fail-open) | Le durcissement annoncé (SECT-MOBILE-PROD-4) n'existe pas en pratique | ✅ résolu par la restauration (les placeholders faisaient partie de la livraison cassée, retirés du code) — pinnage réels : à NE PAS activer tant que la distribution est directe (pas de mise à jour auto en cas de rotation Let's Encrypt) ; empreintes documentées §1.3 pour l'ère des Stores |
 | B5 | **Page de politique de confidentialité absente du site web** | Exigée par les stores ET par la distribution directe | ✅ créées : `/privacy` (complète, RGPD + loi ivoirienne 2013-450) et `/cgu` — à déployer sur Vercel |
-| B6 | **Suppression de compte** : aucun parcours in-app ni URL de demande | Exigée par les stores (différée en direct : parcours par email documenté dans /privacy §7 — endpoint self-service à faire avant l'ouverture des Stores) | ⏳ partiel |
+| B6 | **Suppression de compte** : parcours in-app + endpoint self-service | Livré (SECT-ACCOUNT-SELF-DELETE-1) : DELETE /api/users/me (mot de passe vérifié, corbeille RGPD 90 j, révocation sessions) + section Profil + /privacy §7 à jour | ✅ |
 | B7 | **`network_security_config` unique** : l'autorisation cleartext « debug » aussi dans la config RELEASE | Faible mais inutile en prod | ✅ corrigé (overlay `src/debug`, release = HTTPS strict) |
 | B8 | **Permissions déclarées non justifiées par le manifeste** : `SCHEDULE_EXACT_ALARM`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` sans `<service android:foregroundServiceType>` | Avertissement/Politique Play ; à retirer ou justifier | §3.3 |
 | B9 | **Collecte Firebase activée par défaut** (`firebase_analytics_collection_enabled=true`, auto-init FCM) | Consentement RGPD/Côte d'Ivoire requis avant initialisation (audience UE) | §3.3 |
@@ -86,9 +86,9 @@ chaque étape, dans l'ordre de priorité suivant :
 
 | Priorité | Fonctionnalité | État actuel (app restaurée) | Source archivée |
 |---|---|---|---|
-| P0 | **Abonnement / paiement** (Wave, GeniusPay, factures) | Absent du mobile | PROD-2 (PaiementWaveScreen), PROD-3 (corrections + tests API paiement) |
-| P0 | **Upload R2 + photo d'identité** (presigné → PUT) | Absent | PROD-2 (`AndroidR2Upload`, proctoring) |
-| P1 | **Exam-Prep consolidé** (flashcards, répétition espacée, Q&A, podcasts TTS) | Écrans Home/Practice/Review/Reader/Documents + 12 endpoints Exam-Prep | « Phase 1-9 » (ExamPrepConsolidatedScreen) — à reprendre proprement |
+| P0 | **Abonnement / paiement** (Wave, GeniusPay, factures) | Livré (SECT-MOBILE-PARITY-P0-1) : 402 PAYMENT_REQUIRED typé au login → PaiementScreen (téléphone Wave, navigateur, polling 5 s/10 min, downgrade/renew) | ✅ |
+| P0 | **Upload R2 + photo d'identité** (presigné → PUT) | Livré (SECT-MOBILE-PARITY-P0-2) : photo pre-exam (caméra+FileProvider, base64) + documents de cours (multipart) — R2 côté serveur (l'« upload presigné » de l'archive reposait sur un endpoint inexistant) | ✅ |
+| P1 | **Exam-Prep consolidé** (flashcards, répétition espacée, Q&A, podcasts TTS) | Déjà couvert par le restore (hub consolidé + 11 écrans + 28 endpoints) ; deltas SECT-MOBILE-PARITY-P1 : pull-to-refresh + sélecteur audio | ✅ |
 | P1 | **Messagerie temps réel** (SSE + WebSocket, frappe, présence) | Présent (conversations, messages, stream) | `presentation/messagerie` (215 erreurs : à réécrire, pas à réparer) |
 | P2 | **Mode hors-ligne** (cache SQLDelight + file de synchronisation) | Cache simple (User/Epreuve/Session/Message) | `OfflineSchema.sq` (corrigé) + `OfflineQueueService` — reprendre la ligne, pas le code |
 | P2 | **Design system partagé** (tokens couleur/typographie) | Design système côté app Android | `designsystem/tokens` (528 erreurs : non compilable, à réécrire) |
@@ -115,7 +115,8 @@ messagerie, notification push).
    - Créer les pages `https://sect.ftci.fr/privacy` (politique de confidentialité) et CGU, avec
      mention des données collectées (compte, copies, photo d'identité, appareil pour push) —
      **B5**. Les métadonnées Stores y pointent déjà.
-   - **Suppression de compte in-app** + URL de demande publique (**B6**) — point de terminaison
+   - ~~**Suppression de compte in-app** + URL de demande publique (**B6**)~~ — Livré
+     (SECT-ACCOUNT-SELF-DELETE-1 : DELETE /api/users/me + Profil in-app). Point de terminaison
      backend à ajouter (anonymisation RGPR : copies conservées, données personnelles purgées).
    - Play : **Data safety** (données chiffrées en transit, pas de partage, suppression sur
      demande), **classifications du contenu (IARC)**, déclaration cible API 36, autorisations

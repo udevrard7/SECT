@@ -9997,3 +9997,67 @@ d'obligation immédiate — consentement à faire avant Stores).
 2. Parité P0/P1 depuis l'archive (paiement Wave, upload R2 + photo identité, exam-prep
    consolidé) — feature par feature, compilée à chaque étape.
 3. Suppression de compte self-service (backend + in-app) avant l'ère des Stores.
+
+## SECT-MOBILE-PARITY — Parité P0/P1 depuis l'archive + suppression self-service (28 décembre 2026, suite)
+
+### 1. Demande
+
+« Parité P0/P1 depuis l'archive (archive/mobile-offline-first-2026-12) : paiement Wave,
+upload R2 + photo d'identité, exam-prep consolidé — feature par feature, compilée à
+chaque étape. Suppression de compte self-service (backend + in-app) avant l'ouverture
+des Stores. »
+
+### 2. Livré (commits 0e2a99f9 → f51dc618 + self-delete — chaque feature compilée
+avec assembleDebug + tests AVANT commit)
+
+- **P0-1 Paiement Wave (SECT-MOBILE-PARITY-P0-1)** : login 402 PAYMENT_REQUIRED
+  (body JSON parsé → `PaymentRequiredException` typée + `AuthState.PaymentRequired`,
+  garde anti-boucle au retour) → `PaiementScreen` : saisie téléphone Wave
+  (normalisation/validation miroir de use-payment.ts), initiate-payment → checkout
+  dans le navigateur + polling payment-status (5 s, 10 min max), succès → re-login ;
+  reason=expired : downgrade Prof Solo in-app (endpoint public idempotent) ou
+  renouvellement web. DTOs miroir strict des handlers Go — l'« UploadApi presigned »
+  de l'archive reposait sur un endpoint inventé, rien n'a été repris en l'état.
+- **P0-2 Upload R2 (SECT-MOBILE-PARITY-P0-2)** : photo d'identité pre-exam — porte
+  dans PassationScreen quand proctoringActif && verificationIdentite (miroir du web,
+  refus possible « sera signalé ») : caméra système (TakePicture + FileProvider +
+  file_paths.xml), JPEG max 1024px/q85, base64 → POST /api/sessions/identity-photo
+  (R2 côté serveur). Documents de cours : carte enseignant du dashboard (SAF picker,
+  multipart POST /api/documents, 50 Mo max, message de publication).
+- **P1 Exam-prep consolidé (SECT-MOBILE-PARITY-P1)** : le restore couvrait déjà le
+  cœur (hub Home consolidé + 11 écrans + 28 endpoints) — deltas : pull-to-refresh
+  (PullToRefreshBox + action TopBar), action Audio avec sélecteur de cours (dialog)
+  au lieu du premier document en aveugle.
+- **Suppression de compte self-service (SECT-ACCOUNT-SELF-DELETE-1)** : backend
+  DELETE /api/users/me (auth + mot de passe bcrypt, ADMIN/RESPONSABLE refusés,
+  `SoftDeleteSelf` en SystemClaims — la policy User_update exige is_admin() et
+  bloquerait l'auto-suppression —, révocation immédiate des refresh tokens, audit
+  USER_SOFT_DELETED method=self_service, corbeille RGPD 90 j) ; 5 tests Go (fakes
+  partiels par embedding : aucune écriture sur mot de passe faux/vide, NotFound
+  idempotent propagé). Mobile : UserApi.deleteOwnAccount + section « Supprimer mon
+  compte » du Profil (dialogue mot de passe) → déconnexion + login. /privacy §7 :
+  suppression directe in-app documentée.
+- **Tests/qualité** : 50 tests Kotlin verts (8 paiement + 2 upload R2 + 2
+  self-delete nouveaux ; MockEngine via configureHttpClient = config de prod),
+  assembleDebug OK, `go test ./...` OK, golangci-lint 0 issue.
+
+### 3. Décisions d'exploitation à connaître
+
+- **Keystore de signature PERDU avec le reset du sandbox** : rc1/rc2 étaient signés
+  `CN=SECT Mobile, O=SECT, C=CI` (keystore local git-ignored, non sauvegardé hors
+  sandbox). Une clé neuve = signature différente → un rc2 installé ne pourra pas
+  être mis à jour en place (désinstaller/réinstaller). Avant toute release rc3 :
+  régénérer le keystore, signer rc3, et ATTACHER le keystore (+ keystore.properties)
+  comme assets de la pré-release privée GitHub pour qu'il survive aux resets.
+- Les routes paiement sont PUBLIQUES côté backend (cohérent : l'utilisateur bloqué
+  ne peut pas s'authentifier) — l'app ne stocke jamais le mot de passe Wave.
+
+### 4. Reste à faire (par priorité)
+
+1. **CI** : push + backend-ci + mobile-ci (KMP/iOS) à surveiller avant release.
+2. **rc3** : bump versionCode 4 / 1.0.0-rc3 + keystore régénéré + APK signé +
+   pré-release `mobile-v1.0.0-rc3` (tag ne déclenchant aucun workflow Stores) +
+   defaults /api/app/android à jour + copie download/.
+3. P2 offline-first (SQLDelight + file de synchronisation) — la ligne de l'archive,
+   pas son code.
+4. B9 consentement analytics avant l'ère des Stores ; B2/B3 inchangés (voie directe).
