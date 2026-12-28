@@ -4,7 +4,7 @@
 |---|---|
 | **Date** | 28 décembre 2026 (SECT-MOBILE-RESTORE-1, à la suite de SECT-RUST-WORKER-RESILIENCE-1) |
 | **Auteur** | Z.ai Code (tutorat) — à valider par l'exploitant |
-| **Statut** | Proposition — les décisions marquées [DÉCISION] attendent l'exploitant |
+| **Statut** | Mise à jour 28 déc. (soir) : **distribution directe SANS Stores opérationnelle** (SECT-MOBILE-RESTORE-2) — l'exploitant n'a pas de comptes Play/App Store pour l'instant : la Phase 3 est réaménagée autour de la web app (voir §3.6). Les décisions marquées [DÉCISION] restent ouvertes pour l'ouverture des Stores. |
 | **Périmètre** | `mobile/` (Kotlin Multiplatform : module `shared`, app Android Jetpack Compose, app iOS SwiftUI), CI GitHub Actions, publication Play Store / App Store |
 
 ## 0. État des lieux (audit du 28 décembre 2026)
@@ -39,16 +39,16 @@ Stores ont été conservés.
 
 | # | Point | Impact | Référence |
 |---|---|---|---|
-| B1 | **Runner macOS 14 retiré** : le job iOS était annulé à l'instant même (« configuration 'macos-14-arm64-us-default' is not supported ») | Aucun build iOS en CI | corrigé : `macos-15` dans les 3 workflows (ci-dessous) |
+| B1 | **Runner macOS 14 retiré** : le job iOS était annulé à l'instant même (« configuration 'macos-14-arm64-us-default' is not supported ») | Aucun build iOS en CI | ✅ corrigé (`macos-15`) — CI mobile verte 5 jobs le 28 déc. (run 52218980710, 52250508259) |
 | B2 | **Secrets Apple absents** (`APPLE_CERT_B64`, `APPLE_CERT_PASSWORD`, `APPLE_PROVISION_PROFILE_B64`, `APPLE_PROVISION_UUID`), `DEVELOPMENT_TEAM` vide dans le projet Xcode, `teamID` vide dans `ExportOptions.plist` | Aucun .ipa signé, aucun TestFlight | §3.2 |
 | B3 | **Compte Google Play : clé API absente** (`PLAY_STORE_JSON_KEY_BASE64`) | Aucun téléversement Play (pistes fermées/production) | §3.2 |
-| B4 | **Certificate pinning = placeholder inactif** (Android et iOS, fail-open) | Le durcissement annoncé (SECT-MOBILE-PROD-4) n'existe pas en pratique | §1.3 |
-| B5 | **Page de politique de confidentialité absente du site web** (aucune route `privacy`/`CGU` dans `frontend/src/app`) alors que les fiches Stores pointent vers `https://sect.ftci.fr/privacy` | Rejet garanti Play (Data safety) et App Review (5.1.1) | §3.3 |
-| B6 | **Suppression de compte** : aucun parcours in-app ni URL de demande (obligation Play et Apple 5.1.1(v)) | Rejet Stores | §3.3 |
-| B7 | **`network_security_config` unique** : l'autorisation cleartext « debug » (localhost / 10.0.2.2) est aussi dans la config RELEASE | Risque faible (localhost uniquement) mais inutile en prod | §1.3 |
+| B4 | **Certificate pinning = placeholder inactif** (Android et iOS, fail-open) | Le durcissement annoncé (SECT-MOBILE-PROD-4) n'existe pas en pratique | ✅ résolu par la restauration (les placeholders faisaient partie de la livraison cassée, retirés du code) — pinnage réels : à NE PAS activer tant que la distribution est directe (pas de mise à jour auto en cas de rotation Let's Encrypt) ; empreintes documentées §1.3 pour l'ère des Stores |
+| B5 | **Page de politique de confidentialité absente du site web** | Exigée par les stores ET par la distribution directe | ✅ créées : `/privacy` (complète, RGPD + loi ivoirienne 2013-450) et `/cgu` — à déployer sur Vercel |
+| B6 | **Suppression de compte** : aucun parcours in-app ni URL de demande | Exigée par les stores (différée en direct : parcours par email documenté dans /privacy §7 — endpoint self-service à faire avant l'ouverture des Stores) | ⏳ partiel |
+| B7 | **`network_security_config` unique** : l'autorisation cleartext « debug » aussi dans la config RELEASE | Faible mais inutile en prod | ✅ corrigé (overlay `src/debug`, release = HTTPS strict) |
 | B8 | **Permissions déclarées non justifiées par le manifeste** : `SCHEDULE_EXACT_ALARM`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` sans `<service android:foregroundServiceType>` | Avertissement/Politique Play ; à retirer ou justifier | §3.3 |
 | B9 | **Collecte Firebase activée par défaut** (`firebase_analytics_collection_enabled=true`, auto-init FCM) | Consentement RGPD/Côte d'Ivoire requis avant initialisation (audience UE) | §3.3 |
-| B10 | **Versions de plugins incohérentes** : Kotlin 2.4.21 avec `plugin.serialization` 2.3.21 ; navigation-compose maintenu en 2.9.1 (2.10 exige compileSdk 37 / AGP 9) | Dette technique, risque de casse silencieuse | §1.4 |
+| B10 | **Versions de plugins incohérentes** : `plugin.serialization` 2.3.21 | Dette technique | ✅ aligné 2.4.21 (AGP 9 / compileSdk 37 : resté à planifier) |
 | B11 | **Perte fonctionnelle de la livraison du 19 déc.** : paiement Wave, upload R2 + photo d'identité, écrans Exam-Prep consolidés, tests UI, captures d'écran Fastlane (PROD-2/3/6) | Parité mobile/web incomplète | §2 |
 
 ---
@@ -147,6 +147,38 @@ messagerie, notification push).
 
 **Note** : `mobile-deploy.yml` déclenche aussi sur tags `v*` — s'assurer que les secrets Stores
 sont posés AVANT le premier tag, sinon le workflow échoue proprement (aucun téléversement).
+
+### 3.6 Réaménagement « distribution directe » SANS Stores (28 déc. 2026, opérationnel)
+
+L'exploitant n'a pas de comptes Play Console / Apple Developer pour l'instant : la
+distribution passe par **la web app elle-même**, entièrement construite
+(SECT-MOBILE-RESTORE-2, commit `b8208304`) :
+
+- **Page publique `/download`** : APK Android signé (version + URL rafraîchies depuis
+  `GET https://api.sect.ftci.fr/api/app/android` — même source de vérité que l'app),
+  installation en 3 étapes, permissions honnêtes, statut iOS explicite (distribution
+  impossible sans compte Apple ; le web reste utilisable sur iPhone), section mises à jour.
+- **Endpoint backend `GET /api/app/android`** (public, statique, aucune DB) : versionCode,
+  versionName, apkUrl — défauts dans le code (source de vérité du repo), surchargeables par
+  env (`APP_ANDROID_VERSION_CODE/_NAME/_APK_URL/_NOTES_URL`). **À chaque release mobile :
+  bump des 3 défauts + commit + push** (le déploiement OCI suit automatiquement).
+- **Update-check in-app** : au démarrage, l'app compare son versionCode à celui du backend
+  et affiche une bannière « Nouvelle version — Télécharger » (ouvre l'URL du binaire).
+  La page de téléchargement et l'app partagent la même URL.
+- **Maillages web** : footer du landing (« Télécharger l'application ») + lien sous le
+  formulaire de login + pages légales `/privacy` et `/cgu` (publiques).
+- **iOS en attente** : sans compte Apple Developer, aucune distribution possible (ni App
+  Store ni TestFlight ni .ipa installable) — la CI continue de compiler le .app simulateur
+  (artefact) pour garder la plateforme prête.
+
+**Reste à faire côté exploitation pour cette voie** :
+1. Déployer le frontend sur Vercel (déploiement manuel depuis le dashboard — les pages
+   /download, /privacy, /cgu n'existent qu'après ce déploiement).
+2. Tester l'APK sur un vrai téléphone Android (login, passation, notification).
+3. À chaque release : bump backend des défauts + release GitHub `mobile-vX` + APK.
+
+**Quand les comptes Stores seront ouverts** : reprendre §3.1-3.3 (comptes, signature,
+fiches) ; la mécanique directe reste utile pour les tests internes.
 
 ## 5. Phase 4 — Exploitation et passage à l'échelle
 

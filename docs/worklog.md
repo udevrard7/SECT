@@ -9949,3 +9949,51 @@ mise en production à l'échelle.
 - Page `https://sect.ftci.fr/privacy` inexistante (rejet Stores), suppression de compte in-app
   absente, permissions `SCHEDULE_EXACT_ALARM`/`FOREGROUND_SERVICE_DATA_SYNC` non justifiées,
   collecte Firebase Analytics activée sans consentement.
+
+## SECT-MOBILE-RESTORE-2 — Distribution directe SANS Stores : endpoint version, page /download, update-check in-app, pages légales (28 décembre 2026)
+
+### 1. Demande
+
+Continuer l'implémentation des phases par ordre de priorité ; l'exploitant n'a pas les
+moyens de créer les comptes Play Store / App Store → distribution directe de l'app via le
+landing page et/ou la page de login de la web app.
+
+### 2. Livré (commits e459d565, 6edae107, b8208304 — CI 4 workflows VERTE, run 52250508246/59/65/68)
+
+- **Backend** — `GET /api/app/android` (public, statique, zéro DB — même discipline que
+  /health) : versionCode/versionName/apkUrl/downloadPageUrl. Défauts dans le code (source
+  de vérité du repo), surchargeables par env. **À chaque release mobile : bump des
+  défauts + push** (déploiement OCI automatique). Vérifié en prod.
+- **Mobile** — AppApi + update-check au démarrage (best-effort silencieux) + bannière
+  « Nouvelle version — Télécharger » au LoginScreen (ouvre l'URL du binaire) ; version
+  dynamique dans ProfileScreen ; B7 (cleartext localhost debug-only, release HTTPS
+  strict) ; B10 (serialization 2.4.21) ; versionCode 3 / 1.0.0-rc2. Local :
+  assembleDebug + 76 tests verts.
+- **Web** — page publique `/download` (APK signé, version rafraîchie depuis
+  /api/app/android avec repli URL constante, 3 étapes d'installation, permissions
+  honnêtes, statut iOS explicite, mises à jour) ; `/privacy` (politique complète RGPD +
+  loi ivoirienne 2013-450) ; `/cgu` ; footer landing avec liens RÉELS + bouton
+  « Télécharger l'application » ; lien « Télécharger l'application Android » sous le
+  formulaire de login ; /download, /privacy, /cgu ajoutés à PUBLIC_PATHS (proxy.ts).
+  tsc 0 erreur, lint 0 erreur.
+- **Pré-release GitHub `mobile-v1.0.0-rc2`** (tag ne déclenchant aucun workflow Stores) :
+  `SECT-android-1.0.0-rc2-release.apk` (14,4 Mo, versionCode 3, signé
+  `CN=SECT Mobile, O=SECT, C=CI`) — URL publique vérifiée (200), copie dans download/.
+  L'endpoint prod sert déjà cette URL : la bannière de l'app rc1 proposera rc2.
+
+### 3. Statut des points de la feuille de route
+
+B1 ✅ (macos-15, CI 5 jobs verts) · B4 ✅ (placeholders retirés avec la livraison
+cassée — pinnage réel écarté TANT QUE direct, empreintes documentées) · B5 ✅ (pages
+créées, à déployer Vercel) · B6 ⏳ (email documenté dans /privacy §7 — endpoint
+self-service avant l'ouverture des Stores) · B7 ✅ · B10 ✅ · B2/B3 inchangés (pas de
+comptes — la voie directe les contourne) · B9 ⏳ (analytics : pas de store, pas
+d'obligation immédiate — consentement à faire avant Stores).
+
+### 4. Reste à faire (par priorité)
+
+1. **Déploiement Vercel du frontend** (dashboard — les pages /download, /privacy, /cgu
+   n'existent qu'après) + test APK sur un vrai téléphone.
+2. Parité P0/P1 depuis l'archive (paiement Wave, upload R2 + photo identité, exam-prep
+   consolidé) — feature par feature, compilée à chaque étape.
+3. Suppression de compte self-service (backend + in-app) avant l'ère des Stores.
