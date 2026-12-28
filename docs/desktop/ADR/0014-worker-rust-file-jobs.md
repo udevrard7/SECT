@@ -221,8 +221,34 @@ pour les utilisateurs ni suppression de chemin :
    worker. Le path Go complet reste le retour arrière MANUEL
    (`USE_RUST_WORKER=false`), jamais un repli automatique pour la similarité.
 
-**Seuils en production (décision exploitant à valider)** : 30 min de staleness
-couvrent les planchers nocturnes de 15 min et le reaper de 20 min ; 5 échecs
-consécutifs n'ouvrent le disjoncteur qu'après ~25 min de ticks seuls (plus
-vite dès qu'il y a des uploads). Des seuils plus courts réagissent plus vite
-mais risquent d'ouvrir sur un worker simplement lent.
+**Seuils en production — DÉCISION (exploitant, 28 décembre 2026, « corriger
+et améliorer les points signalés ») : valeurs de départ CONSERVÉES** :
+30 min de staleness (couvrent les planchers nocturnes de 15 min et le reaper
+de 20 min), 5 échecs consécutifs, 2 min avant la sonde semi-ouverte. Des
+seuils plus courts réagiraient plus vite mais ouvriraient sur un worker
+simplement lent. Nuance importante : l'ouverture du disjoncteur N'EST PAS
+ce qui protège l'utilisateur — dès la PREMIÈRE sonde en échec (fermé), aucun
+job n'est enfilé et le repli s'exécute (extraction Go immédiate). Les
+« ~25 min » quand seuls les ticks similarity pilotent ne concernent que la
+formalisation (arrêt des sondes + alerte), jamais la prise en charge. Les
+seuils EFFECTIFS sont journalisés au démarrage (`disjoncteur de délégation
+… configuré`) et lisables dans `/overview` → `rustDelegation` (état, comptes,
+seuils) ; restent surchargeables par env sans redéploiement.
+
+### 7.1 Dispositif d'alerte et visibilité (même date)
+
+- **Règle système `rust-breaker-ouvert`** (migration 000149, pattern
+  000133/000136 : claims, ON CONFLICT DO NOTHING, ASSERTs) : métrique
+  `rust_breaker_open` SUP_EGAL 1, sévérité ERROR (replis actifs, aucune
+  coupure utilisateur — pas CRITICAL), canaux in-app + Discord, cooldown 6 h.
+  Round-trip UP/DOWN/UP validé sur la base réelle dans une transaction
+  annulée, puis appliquée via golang-migrate (version 149 propre).
+  Elle se désarme seule à la fermeture du disjoncteur.
+- **Événements de monitoring** : chaque ouverture dépose un WARNING
+  (source `rust-delegation`), la fermeture dépose un INFO et RÉSOUT
+  automatiquement les événements ACTIF de cette source
+  (`Recorder.ResolveSource`) — la panne et sa durée restent lisibles dans
+  l'historique sans peser à vie sur `warnings_actifs`. Pour
+  `similarity.epreuve`, la consigne « la file suffit » est conservée (aucun
+  repli complet) : la visibilité remplace le calcul — l'exploitant est
+  alerté, les jobs en file attendent le worker, le tick réenfile à son retour.

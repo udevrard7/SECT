@@ -9825,3 +9825,64 @@ touché, cargo fmt/clippy ne sont pas dans la CI).
 - **Dépendance de test écartée** : pas de mock pgx (pgxmock) — les
   fonctions SQL de T2 sont couvertes par la vérification E2E, les chemins
   purs par les tests.
+
+## SECT-RUST-WORKER-RESILIENCE-1/SUITE — correction et amélioration des points signalés (28 décembre 2026)
+
+### 1. Demande
+
+« Corrige et améliore si possible tous ces points signalés » : (1) seuils en
+production, (2) règle d'alerte non seedée, (3) similarity.epreuve sans repli,
+(4) workflow mobile-deploy.yml invalide, (5) pas de mock pgx.
+
+### 2. Livré — un commit par point
+
+1. `36e3cdc4` — **Seuils + visibilité + similarity + mock** (Go). Les valeurs de
+   départ sont CONSERVÉES (30 min de staleness, 5 échecs consécutifs, 2 min) :
+   ce sont les bonnes valeurs au regard des planchers de 15 min et du reaper de
+   20 min. Ce qui manquait était la lisibilité — désormais : seuils EFFECTIFS
+   journalisés au démarrage (`disjoncteur de délégation … configuré`),
+   `/overview` → `rustDelegation` (état, comptes, seuils), et la nuance « ~25
+   min » documentée : **le repli s'exécute dès la PREMIÈRE sonde en échec**
+   (fermé) — l'ouverture du disjoncteur ne fait que formaliser (arrêter les
+   sondes, alerter), jamais prendre en charge. Pour similarity.epreuve, la
+   consigne « la file suffit » est conservée ; visibilité à la place du calcul :
+   ouverture → MonitoringEvent WARNING (source `rust-delegation`), fermeture →
+   INFO + résolution automatique des ACTIF de la source
+   (`Recorder.ResolveSource`, claims système, policy existante — pas de
+   migration). Mock : pgxmock v4.9.0 ne compile pas avec pgx v5.13 (dérive
+   d'interfaces) → `db.TxBeginner` (interface minimale, 482 appelants
+   inchangés) + double minimal de transaction pgx vérifiant le SQL RÉEL, les
+   arguments et l'ordre commit/rollback : 17 nouveaux tests (garde
+   `NOT IN ('done','failed')` dans le texte même de l'UPDATE, payload
+   réellement inséré, dédoublonnage, base muette ≠ 0 silencieux, aucune
+   insertion quand le worker est mort, transitions → événements/résolution).
+2. `4b8ab9f9` — **Règle système seedée** (migration 000149, pattern
+   000136) : `rust_breaker_open` SUP_EGAL 1, ERROR, in-app + Discord,
+   cooldown 6 h, `isSystem`. Round-trip UP/DOWN/UP exécuté contre la base
+   réelle dans une transaction ANNULÉE (base inchangée), puis appliquée via
+   golang-migrate : version 148 → 149 propre ; lecture read-only : la règle
+   est présente aux côtés des 3 règles système.
+3. `c1bf1a44` — **mobile-deploy.yml** : le `run:` nu contenant
+   `: ${{ … }}` (ligne 345) est du YAML invalide — GitHub refusait de lancer
+   tout le workflow à chaque push. Corrigé en scalaire de bloc ; PyYAML OK,
+   actionlint 1.7.7 sans finding (déclencheurs tags/workflow_dispatch
+   inchangés : aucun déploiement Stores sur poussée de branche).
+4. Worklog (ce commit) + ADR-0014 §7/§7.1.
+
+### 3. Résultats
+
+`go build ./...` ✓, `go vet ./...` ✓, `go test ./... -race -timeout=5m` ✓
+(35 tests dans internal/jobs, dont 17 nouveaux), `golangci-lint 2.14.0` →
+**0 issue**, gofmt ✓ ; actionlint ✓ sur les workflows modifiés.
+
+### 4. Notes d'exploitation
+
+- Le mot de passe owner Neon de l'ancien contexte avait été RENOUVELÉ
+  (authentification refusée) : le DSN owner courant a été relu depuis Render
+  via l'API, conformément à la règle d'or du runbook (jamais retapé, jamais
+  affiché). Un programme de vérification temporaire a été supprimé après usage.
+- Le champ `/overview` → `rustDelegation` est disponible pour l'interface
+  (pas encore affiché par le frontend Next.js) ; la métrique `rust_breaker_open`
+  et la règle couvrent déjà l'alerte.
+- La règle ne peut se déclencher que sur l'instance primaire (worker Rust
+  présent) ; sur le standby Render le disjoncteur reste fermé (0).
