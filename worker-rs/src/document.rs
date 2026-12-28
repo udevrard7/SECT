@@ -7,14 +7,17 @@
 // pour le worker Rust : exactement la catégorie « parsing / traitement massif
 // de fichiers » prescrite par l'exploitant.
 //
-// Payload : {"documentId": TEXT, "url": TEXT (URL présignée R2, 24 h),
-//            "filename": TEXT, "force": BOOL}
+// Payload : {"version": 1, "documentId": TEXT, "url": TEXT (URL présignée
+//            R2, 24 h), "filename": TEXT, "force": BOOL}
+// SECT-RUST-WORKER-RESILIENCE-1 : "version" = contrat d'enveloppe vérifié
+// par handlers::contract_gate (absent = 1) ; le job chaîné ci-dessous
+// porte la même enveloppe (source unique : handlers::CONTRACT_VERSION).
 //
 // Chaîne (le job chaîné est inséré DANS LA MÊME transaction — atomique) :
 //   1. GET HTTPS de l'URL présignée (plafond 50 Mo — parité MaxFileSize) ;
 //   2. extraction byte-identique au Go (cf. extractTextV2) ;
 //   3. UPDATE "Document" (contenuTexte + EN_COURS, ou EN_ATTENTE + note) ;
-//   4. INSERT job 'document.analyze' {documentId, force} — consommé par le
+//   4. INSERT job 'document.analyze' {version, documentId, force} — consommé par le
 //      worker Go doc_analyzer_worker (l'analyse IA et son failover de
 //      providers restent Go : audit SECT-RUST-WORKER-2, IO-bound) ;
 //   5. done.
@@ -111,7 +114,13 @@ pub async fn process(tx: &mut Transaction<'_>, payload: &Value) -> JobOutcome {
             // NB : le payload passe en serde_json::Value (ToSql JSONB natif
             // avec la feature with-serde_json-1 — un String vers $2::jsonb
             // échouerait côté sérialisation).
-            let chained = json!({"documentId": p.document_id, "force": p.force});
+            // Même enveloppe versionnée que les producteurs Go (uniformité
+            // du contrat — absent = 1 côté consommateur, jamais rejeté).
+            let chained = json!({
+                "version": crate::handlers::CONTRACT_VERSION,
+                "documentId": p.document_id,
+                "force": p.force,
+            });
             let job_id = uuid::Uuid::new_v4().to_string();
             if let Err(e) = tx
                 .execute(

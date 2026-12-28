@@ -25,6 +25,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -37,7 +38,8 @@ import (
 
 // Enqueue insère un job brut dans la file. jobType identifie le handler
 // côté worker Rust ; payloadJSON est le contrat JSONB du type (déjà
-// sérialisé par l'appelant typé — cf. EnqueueSimilarityEpreuve).
+// sérialisé par un constructeur TYPÉ ci-dessous, qui pose toujours
+// "version" — cf. ContractVersion).
 func Enqueue(ctx context.Context, pool *pgxpool.Pool, jobType, payloadJSON string) error {
 	return db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
@@ -51,12 +53,69 @@ func Enqueue(ctx context.Context, pool *pgxpool.Pool, jobType, payloadJSON strin
 	})
 }
 
+// ─── Contrat versionné d'enveloppe (SECT-RUST-WORKER-RESILIENCE-1) ───
+//
+// Chaque payload de job porte la version de SON contrat dans un champ
+// "version" (entier). Le producteur Go écrit TOUJOURS ContractVersion ; le
+// consommateur Rust (worker-rs/src/handlers.rs, CONTRACT_VERSION +
+// contract_gate) refuse toute version inconnue en échec PERMANENT
+// explicite (un contrat incompris ne se retry pas à l'infini — le
+// diagnostic est dans lastError dès la première tentative).
+//
+// Transition sans rupture : un payload SANS "version" (jobs en file
+// pendant un déploiement croisé Go/Rust) est lu comme version 1 des deux
+// côtés. Incrémenter ContractVersion quand un contrat EXISTANT change de
+// façon incompatible ; un nouveau type de job ou un champ optionnel
+// n'exige PAS de nouvelle version.
+const ContractVersion = 1
+
+// similarityEpreuvePayload — contrat de 'similarity.epreuve' (documenté
+// côté worker-rs/src/handlers.rs → similarity.rs).
+type similarityEpreuvePayload struct {
+	Version         int     `json:"version"`
+	EpreuveID       string  `json:"epreuveId"`
+	EtablissementID string  `json:"etablissementId"`
+	SeuilSimilarite float64 `json:"seuilSimilarite"`
+}
+
+// documentExtractPayload — contrat de 'document.extract' (handlers.rs →
+// document.rs). url : présignée R2 (24 h) — encodage JSON strict via
+// encoding/json (un %q Go n'est pas de l'échappement JSON : les caractères
+// non imprimables donneraient un JSONB invalide).
+type documentExtractPayload struct {
+	Version    int    `json:"version"`
+	DocumentID string `json:"documentId"`
+	URL        string `json:"url"`
+	Filename   string `json:"filename"`
+	Force      bool   `json:"force"`
+}
+
+// correctionGradePayload — contrat de 'correction.grade' (consommateur Go
+// CorrectionWorker.StartJobsConsumer — jamais claimé par Rust).
+type correctionGradePayload struct {
+	Version      int    `json:"version"`
+	ReponseID    string `json:"reponseId"`
+	SessionID    string `json:"sessionId"`
+	QuestionID   string `json:"questionId"`
+	EnseignantID string `json:"enseignantId"`
+}
+
+// payloadJSON sérialise un contrat typé (échec théoriquement impossible
+// pour ces structs simples — remonté quand même, jamais masqué).
+func payloadJSON(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("sérialisation payload job: %w", err)
+	}
+	return string(b), nil
+}
+
 // EnqueueSimilarityEpreuve délègue l'analyse de similarité d'une épreuve
 // au worker Rust (type 'similarity.epreuve', handler
 // worker-rs/src/handlers/similarity.rs — port à l'identique de
 // similarity_worker.go : trigrammes Jaccard / tokens / QCU-QCM exact).
 //
-// Payload : {"epreuveId","etablissementId","seuilSimilarite"}.
+// Payload : {"version","epreuveId","etablissementId","seuilSimilarite"}.
 //
 // Dédoublonnage : n'insère PAS si un job similarity.epreuve existe déjà
 // pour ce même epreuveId dans un état non-terminal (pending/processing/
@@ -64,8 +123,17 @@ func Enqueue(ctx context.Context, pool *pgxpool.Pool, jobType, payloadJSON strin
 // peut donc pas empiler N jobs identiques pendant que Rust traite.
 // Retourne true si le job a été inséré, false si dédoublonné.
 func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID, etablissementID string, seuil float64) (bool, error) {
+	payload, err := payloadJSON(similarityEpreuvePayload{
+		Version:         ContractVersion,
+		EpreuveID:       epreuveID,
+		EtablissementID: etablissementID,
+		SeuilSimilarite: seuil,
+	})
+	if err != nil {
+		return false, err
+	}
 	var jobID string
-	err := db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
+	err = db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
                         INSERT INTO "jobs" ("id", "type", "payload")
                         SELECT $1, 'similarity.epreuve', $2::jsonb
@@ -77,10 +145,7 @@ func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID
                                   AND "createdAt" > CURRENT_TIMESTAMP - INTERVAL '24 hours'
                         )
                         RETURNING "id"
-                `, uuid.NewString(), fmt.Sprintf(
-			`{"epreuveId":%q,"etablissementId":%q,"seuilSimilarite":%g}`,
-			epreuveID, etablissementID, seuil,
-		), epreuveID).Scan(&jobID)
+                `, uuid.NewString(), payload, epreuveID).Scan(&jobID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // doublon dédoublonné — cas nominal, pas une erreur
 		}
@@ -99,7 +164,7 @@ func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID
 // plus visible du bottleneck map : il tournait en SYNCHRONE dans la
 // requête HTTP d'upload (budget 45 s, sous-processus + parsing 50 Mo).
 //
-// Payload : {"documentId","url" (URL présignée R2, 24 h),"filename","force"}.
+// Payload : {"version","documentId","url" (URL présignée R2, 24 h),"filename","force"}.
 // Rust chaîne ensuite 'document.analyze' (DANS SA transaction) — consommé
 // par le worker Go doc_analyzer_worker (l'IA et son failover restent Go,
 // audit SECT-RUST-WORKER-2 : IO-bound).
@@ -113,8 +178,18 @@ func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID
 // un job 'failed' (ex URL présignée expirée) ne doit JAMAIS bloquer le
 // retry utilisateur pendant 24 h.
 func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID, url, filename string, force bool) (bool, error) {
+	payload, err := payloadJSON(documentExtractPayload{
+		Version:    ContractVersion,
+		DocumentID: documentID,
+		URL:        url,
+		Filename:   filename,
+		Force:      force,
+	})
+	if err != nil {
+		return false, err
+	}
 	var jobID string
-	err := db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
+	err = db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
                         INSERT INTO "jobs" ("id", "type", "payload", "priority")
                         SELECT $1, 'document.extract', $2::jsonb, 50
@@ -125,10 +200,7 @@ func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID,
                                   AND "status" IN ('pending', 'processing')
                         )
                         RETURNING "id"
-                `, uuid.NewString(), fmt.Sprintf(
-			`{"documentId":%q,"url":%q,"filename":%q,"force":%t}`,
-			documentID, url, filename, force,
-		), documentID).Scan(&jobID)
+                `, uuid.NewString(), payload, documentID).Scan(&jobID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // doublon dédoublonné — cas nominal, pas une erreur
 		}
@@ -146,7 +218,7 @@ func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID,
 // pleine, jobs perdus au redémarrage) : un INSERT échoue VISIBLEMENT et
 // survit aux redémarrages.
 //
-// Payload : {"reponseId","sessionId","questionId","enseignantId"}.
+// Payload : {"version","reponseId","sessionId","questionId","enseignantId"}.
 // L'exécution reste 100 % Go (IO-bound LLM, failover multi-providers) :
 // le consommateur est CorrectionWorker.StartJobsConsumer (claim TYPÉ
 // 'correction.grade' — jamais claimé par le worker Rust,
@@ -156,9 +228,15 @@ func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID,
 // noteIA IS NULL (re-quérir ne re-corrige pas les déjà-corrigées) — même
 // sémantique que l'ancien push canal.
 func EnqueueCorrection(ctx context.Context, pool *pgxpool.Pool, reponseID, sessionID, questionID, enseignantID string) error {
-	payload := fmt.Sprintf(
-		`{"reponseId":%q,"sessionId":%q,"questionId":%q,"enseignantId":%q}`,
-		reponseID, sessionID, questionID, enseignantID,
-	)
+	payload, err := payloadJSON(correctionGradePayload{
+		Version:      ContractVersion,
+		ReponseID:    reponseID,
+		SessionID:    sessionID,
+		QuestionID:   questionID,
+		EnseignantID: enseignantID,
+	})
+	if err != nil {
+		return err
+	}
 	return Enqueue(ctx, pool, "correction.grade", payload)
 }
