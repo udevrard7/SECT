@@ -191,11 +191,18 @@ func (d *Delegation) readyToTrip(counts gobreaker.Counts) bool {
 			}
 		}
 	}
-	if req < d.opts.ConsecutiveFailures {
+	if req < windowMinRequests {
 		return false
 	}
 	return float64(fail)*100 > d.opts.WindowFailPct*float64(req)
 }
+
+// windowMinRequests — plancher de requêtes dans la fenêtre avant d'appliquer
+// la règle du ratio : jamais d'ouverture sur 1-2 appels (100 % de 2).
+// Constante de sécurité, volontairement non couplée au seuil consécutif
+// (un exploitant qui relâcherait ce seuil ne doit pas rendre le ratio
+// nerveux) — ni configurable : le seuil « de départ » est le même 5.
+const windowMinRequests = 5
 
 // onStateChange — journalisation + visibilité (aucune métrique écrite ici :
 // l'état se LIT dans monitoring via DelegationSnapshot).
@@ -233,16 +240,19 @@ func (d *Delegation) record(fail bool) {
 	d.window = append(kept, outcome{at: now, fail: fail})
 }
 
-// probeCached — sonde avec single-flight + cache ProbeTTL. Une erreur de
-// contexte (appelant parti) n'est JAMAIS mise en cache : elle ne dit rien
-// du worker.
-func (d *Delegation) probeCached(ctx context.Context) error {
+// probeCached — sonde avec single-flight + cache ProbeTTL. force ignore le
+// cache : la sonde SEMI-OUVERTE doit lire la file maintenant (un worker
+// revenu ne peut pas rester « mort » derrière un résultat cache de l'état
+// fermé — sinon le disjoncteur ne se refermerait qu'après ProbeTTL). Une
+// erreur de contexte (appelant parti) n'est JAMAIS mise en cache : elle ne
+// dit rien du worker.
+func (d *Delegation) probeCached(ctx context.Context, force bool) error {
 	if d.probe == nil {
 		return nil
 	}
 	d.probeMu.Lock()
 	defer d.probeMu.Unlock()
-	if !d.probeAt.IsZero() && time.Since(d.probeAt) < d.opts.ProbeTTL {
+	if !force && !d.probeAt.IsZero() && time.Since(d.probeAt) < d.opts.ProbeTTL {
 		return d.probeErr
 	}
 	err := d.probe(ctx)
@@ -263,8 +273,12 @@ func (d *Delegation) Delegate(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err // appelant parti : ni sonde, ni comptage
 	}
+	// Semi-ouvert (State fait aussi passer ouvert → semi-ouvert à échéance
+	// du Timeout, comme le ferait Execute) : la sonde est LA décision —
+	// elle ignore le cache de l'état fermé.
+	uncached := d.cb.State() == gobreaker.StateHalfOpen
 	_, err := d.cb.Execute(func() (any, error) {
-		err := d.probeCached(ctx)
+		err := d.probeCached(ctx, uncached)
 		if err == nil {
 			err = fn()
 		}
@@ -366,10 +380,19 @@ func CanDelegate(ctx context.Context) bool {
 	if d == nil {
 		return true
 	}
-	if d.cb.State() == gobreaker.StateOpen {
+	return d.canDelegate(ctx)
+}
+
+// canDelegate — CanDelegate sur CE disjoncteur : ouvert → non (sans sonde) ;
+// semi-ouvert → sonde fraîche (ignore le cache) ; fermé → sonde cachée.
+func (d *Delegation) canDelegate(ctx context.Context) bool {
+	switch d.cb.State() {
+	case gobreaker.StateOpen:
 		return false
+	case gobreaker.StateHalfOpen:
+		return d.probeCached(ctx, true) == nil
 	}
-	return d.probeCached(ctx) == nil
+	return d.probeCached(ctx, false) == nil
 }
 
 // DelegationStatus — état du disjoncteur pour le monitoring (non configuré
