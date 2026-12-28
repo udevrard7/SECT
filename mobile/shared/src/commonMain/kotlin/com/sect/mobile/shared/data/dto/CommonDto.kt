@@ -29,3 +29,28 @@ data class AbonnementDto(
     val createdAt: InstantDto,
     val updatedAt: InstantDto
 )
+
+// ═══════════════════════════════════════════════════════════════════
+// SECT-MOBILE-PARITY-P0 : upload de document de cours (POST /api/documents)
+// ═══════════════════════════════════════════════════════════════════
+
+/**
+ * Réponse 201 de POST /api/documents — usecase UploadResult :
+ * { document: {...}, message: "...", wordCount: N }.
+ * On ne capture que le minimum utile côté mobile (message + titre du doc) ;
+ * les autres champs du document sont ignorés (ignoreUnknownKeys).
+ */
+@Serializable
+data class UploadDocumentResponseDto(
+    val message: String = "",
+    val wordCount: Int = 0,
+    val document: UploadedDocumentRefDto? = null,
+)
+
+/** Référence minimale au document créé (miroir domain.Document : nomFichier/tailleFichier). */
+@Serializable
+data class UploadedDocumentRefDto(
+    val id: String = "",
+    val nomFichier: String = "",
+    val tailleFichier: Long? = null,
+)

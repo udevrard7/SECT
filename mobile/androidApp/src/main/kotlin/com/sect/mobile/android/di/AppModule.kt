@@ -9,6 +9,7 @@ import com.sect.mobile.shared.domain.repository.SECTRepositoryInterface
 import com.sect.mobile.shared.network.realtime.MessagerieRealtimeService
 import com.sect.mobile.shared.network.api.AppApi
 import com.sect.mobile.shared.network.api.AuthApi
+import com.sect.mobile.shared.network.api.SessionApi
 import com.sect.mobile.shared.notification.PushSubscriptionManager
 import com.sect.mobile.shared.platform.AndroidBiometricAuth
 import com.sect.mobile.shared.platform.AndroidHttpClientFactory
@@ -103,7 +104,9 @@ val appModule = module {
     viewModel { PaiementViewModel(get<com.sect.mobile.shared.network.api.PaiementApi>()) }
     viewModel { DashboardViewModel(get<SECTRepositoryInterface>()) }
     viewModel { EpreuveViewModel(get<SECTRepositoryInterface>()) }
-    viewModel { PassationViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>()) }
+    viewModel { PassationViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>(), get<SessionApi>()) } // SECT-MOBILE-PARITY-P0 : + photo d'identité pre-exam
+    // SECT-MOBILE-PARITY-P0 : upload de documents de cours (enseignant, R2)
+    viewModel { DocumentUploadViewModel(get<com.sect.mobile.shared.network.api.DocumentApi>()) }
     viewModel { MessagerieViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>(), get()) }
     viewModel { ProfileViewModel(get<SECTRepositoryInterface>()) }
     // ViewModels ajoutés (SECT-MOBILE-CI-FIX-1) : corrections, resultats, devoirs

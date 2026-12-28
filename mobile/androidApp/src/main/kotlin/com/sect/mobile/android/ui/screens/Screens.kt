@@ -1,6 +1,8 @@
 // SECT Mobile — Écrans Android Connectés aux ViewModels
 package com.sect.mobile.android.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -22,6 +24,7 @@ import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import com.sect.mobile.android.BuildConfig
 import com.sect.mobile.android.ui.viewmodel.*
+import org.koin.androidx.compose.koinViewModel
 import com.sect.mobile.shared.domain.enum.Role
 import com.sect.mobile.shared.domain.enum.StatutEpreuve
 import com.sect.mobile.shared.domain.model.Epreuve
@@ -380,6 +383,12 @@ fun DashboardScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
+        // ── Documents de cours (ENSEIGNANT — SECT-MOBILE-PARITY-P0, upload R2) ──
+        if (isEnseignant) {
+            item { DocumentUploadCard() }
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+
         // ── Titre section ──
         item {
             Text(
@@ -627,6 +636,42 @@ fun PassationScreen(
     val localReponses by viewModel.localReponses.collectAsState()
     val isSubmitting by viewModel.isSubmitting.collectAsState()
     val isTimeWarning by viewModel.isTimeWarning.collectAsState()
+    // SECT-MOBILE-PARITY-P0 : photo d'identité pre-exam (verificationIdentite)
+    val identityPhoto by viewModel.identityPhoto.collectAsState()
+
+    // ═══ Capture photo d'identité (caméra système) ═══
+    val context = LocalContext.current
+    // Fichier temporaire exposé à l'app caméra via FileProvider (content://).
+    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCaptureFile by remember { mutableStateOf<java.io.File?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCaptureUri
+        if (success && uri != null) {
+            // Lecture + compression JPEG (max 1024px, qualité 85 — assez pour
+            // l'identification, léger pour la base64 du POST identity-photo).
+            val jpeg = readAndCompressJpeg(context, uri)
+            if (jpeg != null) viewModel.uploadIdentityPhoto(jpeg)
+            else viewModel.resetIdentityPhoto()
+        }
+        pendingCaptureFile?.delete()
+        pendingCaptureFile = null
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) cameraLauncher.launch(pendingCaptureUri ?: return@rememberLauncherForActivityResult)
+        else viewModel.resetIdentityPhoto() // reste Pending : l'utilisateur peut retenter
+    }
+
+    /** Crée le fichier de capture et ouvre (après permission) l'app caméra. */
+    val launchCapture: () -> Unit = {
+        val (uri, file) = createIdentityCaptureFile(context)
+        pendingCaptureUri = uri
+        pendingCaptureFile = file
+        cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+    }
 
     LaunchedEffect(epreuveId) { viewModel.startSession(epreuveId) }
 
@@ -650,7 +695,23 @@ fun PassationScreen(
                 val epreuve = s.data.epreuve
                 val questions = epreuve?.questions ?: emptyList()
 
-                if (questions.isNotEmpty() && currentIdx < questions.size) {
+                // SECT-MOBILE-PARITY-P0 : porte de vérification d'identité —
+                // miroir du web (passation-page.tsx) : obligatoire si
+                // proctoringActif && verificationIdentite, contournable
+                // (« sera signalé »). Les questions restent masquées derrière.
+                val photoRequired = epreuve?.proctoringActif == true &&
+                        epreuve?.verificationIdentite == true
+                val gateOpen = photoRequired &&
+                        identityPhoto !is IdentityPhotoState.Done &&
+                        identityPhoto !is IdentityPhotoState.Skipped
+
+                if (gateOpen) {
+                    IdentityPhotoGate(
+                        state = identityPhoto,
+                        onCapture = launchCapture,
+                        onSkip = viewModel::skipIdentityPhoto,
+                    )
+                } else if (questions.isNotEmpty() && currentIdx < questions.size) {
                     val question = questions[currentIdx]
                     Column(modifier = Modifier.weight(1f).padding(16.dp)) {
                         Text("Question ${currentIdx + 1}/${questions.size}",
@@ -1242,3 +1303,245 @@ private fun MessageBubble(message: com.sect.mobile.shared.domain.model.Message, 
 }
 
 // Extension pour clickable sur ListItem — déjà importé via androidx.compose.foundation.clickable
+
+// ══════════════════════════════════════════════════
+// SECT-MOBILE-PARITY-P0 : VÉRIFICATION D'IDENTITÉ (pre-exam)
+// ══════════════════════════════════════════════════
+
+/**
+ * Porte affichée avant les questions quand l'épreuve exige une photo
+ * d'identité (proctoringActif + verificationIdentite). Miroir du web :
+ * capture obligatoire pour commencer, refus possible (« sera signalé »).
+ */
+@Composable
+private fun IdentityPhotoGate(
+    state: IdentityPhotoState,
+    onCapture: () -> Unit,
+    onSkip: () -> Unit,
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    androidx.compose.material.icons.Icons.Default.CameraAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(48.dp),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    "Vérification d'identité",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "Cette épreuve exige une photo d'identité avant de commencer. " +
+                        "Elle sert uniquement à la surveillance de l'examen.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+
+                when (state) {
+                    is IdentityPhotoState.Uploading -> {
+                        CircularProgressIndicator(strokeWidth = 3.dp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Envoi de la photo…", style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    is IdentityPhotoState.Failed -> {
+                        Text(
+                            state.message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onCapture,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) { Text("Réessayer") }
+                    }
+
+                    else -> {
+                        Button(
+                            onClick = onCapture,
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                        ) { Text("Prendre ma photo") }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(onClick = onSkip) {
+                    Text("Plus tard — sera signalé", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Fichier temporaire (cache/identity) + URI FileProvider pour l'app caméra.
+ * Le même couple (uri, fichier) est conservé par l'appelant pour lecture/nettoyage.
+ */
+private fun createIdentityCaptureFile(
+    context: android.content.Context,
+): Pair<Uri, java.io.File> {
+    val dir = java.io.File(context.cacheDir, "identity").apply { mkdirs() }
+    val file = java.io.File(dir, "photo_${System.currentTimeMillis()}.jpg")
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        file,
+    )
+    return uri to file
+}
+
+/**
+ * Lit l'image capturée et la compresse en JPEG (max 1024 px, qualité 85) —
+ * assez fin pour l'identification, assez léger pour le base64 du POST.
+ */
+private fun readAndCompressJpeg(context: android.content.Context, uri: Uri): ByteArray? {
+    return try {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: return null
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: return null
+        val maxDim = maxOf(bmp.width, bmp.height)
+        val scale = if (maxDim > 1024) 1024f / maxDim else 1f
+        val scaled = if (scale < 1f) {
+            android.graphics.Bitmap.createScaledBitmap(
+                bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true
+            )
+        } else {
+            bmp
+        }
+        val out = java.io.ByteArrayOutputStream()
+        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+        out.toByteArray()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+// ══════════════════════════════════════════════════
+// SECT-MOBILE-PARITY-P0 : DOCUMENTS DE COURS (enseignant, upload R2)
+// ══════════════════════════════════════════════════
+
+/** Types de fichiers acceptés — miroir du backend (PDF, DOCX, TXT, MD…). */
+private val DocumentMimeTypes = arrayOf(
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+)
+
+/**
+ * Carte du dashboard enseignant : import d'un document de cours.
+ * POST /api/documents (multipart) → R2 côté serveur + notification
+ * des étudiants de la filière de l'UE rattachée.
+ */
+@Composable
+private fun DocumentUploadCard() {
+    val uploadVM: DocumentUploadViewModel = koinViewModel()
+    val state by uploadVM.state.collectAsState()
+    val context = LocalContext.current
+
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            // Nom d'affichage (SAF) + type MIME réels du document choisi.
+            var fileName = "document"
+            context.contentResolver.query(
+                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) fileName = cursor.getString(0) ?: fileName
+            }
+            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            val bytes = try {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (_: Exception) {
+                null
+            }
+            if (bytes != null && bytes.isNotEmpty()) {
+                uploadVM.upload(fileName, mime, bytes)
+            } else {
+                uploadVM.localError("Impossible de lire le fichier sélectionné")
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.UploadFile,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text("Documents de cours", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Publiez un PDF pour vos étudiants (le texte est extrait pour l'Exam-Prep).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            when (val st = state) {
+                is DocumentUploadState.Uploading -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Envoi de « ${st.fileName} »…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                is DocumentUploadState.Success -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "« ${st.fileName} » publié — ${st.message}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = uploadVM::reset) { Text("Importer un autre document") }
+                }
+
+                is DocumentUploadState.Error -> {
+                    Text(st.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { picker.launch(DocumentMimeTypes) },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                    ) { Text("Réessayer") }
+                }
+
+                DocumentUploadState.Idle -> {
+                    OutlinedButton(
+                        onClick = { picker.launch(DocumentMimeTypes) },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                    ) { Text("Importer un document") }
+                }
+            }
+        }
+    }
+}

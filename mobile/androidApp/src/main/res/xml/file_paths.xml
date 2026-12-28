@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SECT Mobile — chemins FileProvider : captures de photo d'identité pre-exam. -->
+<paths>
+    <cache-path name="identity_photos" path="identity/" />
+</paths>

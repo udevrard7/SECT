@@ -128,3 +128,32 @@ data class SubmitResultDto(
     val scenarioMessage: String = "",
     val message: String = ""
 )
+
+// ═══════════════════════════════════════════════════════════════════
+// SECT-MOBILE-PARITY-P0 : photo d'identité (verificationIdentite)
+// POST /api/sessions/identity-photo (session_enhanced_handlers.go:1376)
+// ═══════════════════════════════════════════════════════════════════
+
+/**
+ * Body de POST /api/sessions/identity-photo — étudiant uniquement.
+ * `image` : data URL ("data:image/jpeg;base64,...") ou base64 brut —
+ * le backend accepte les deux (strip du préfixe si présent).
+ */
+@Serializable
+data class IdentityPhotoInputDto(
+    val epreuveId: String,
+    val sessionId: String? = null,
+    val photoType: String = "pre-exam", // pre-exam | mid-exam | post-exam
+    val image: String,
+)
+
+/**
+ * Réponse 200 de POST /api/sessions/identity-photo.
+ */
+@Serializable
+data class IdentityPhotoResponseDto(
+    val id: String = "",
+    val r2Key: String? = null,
+    val photoType: String = "",
+    val createdAt: String? = null,
+)

@@ -96,4 +96,35 @@ class SessionApi(private val client: HttpClient) {
     // cassée (404 systématique).
     //
     // Aucun usage dans SECTRepositoryImpl, SECTRepositoryInterface, ou les viewmodels.
+
+    /**
+     * SECT-MOBILE-PARITY-P0 (photo d'identité) : upload d'une photo d'identité
+     * pre-exam/mid-exam vers R2.
+     * POST /api/sessions/identity-photo (session_enhanced_handlers.go:1376)
+     *
+     * Le backend délègue l'upload R2 côté serveur (base64 dans le JSON —
+     * pas d'URL presignée) et l'insère dans "IdentityPhoto" avec son hash
+     * SHA-256. Réservé aux ETUDIANTS (403 sinon).
+     *
+     * @param epreuveId requis ; sessionId si la session est déjà démarrée
+     * @param photoType "pre-exam" (avant l'épreuve) ou "mid-exam"
+     * @param imageDataUrl JPEG encodé — "data:image/jpeg;base64,..." ou base64 brut
+     */
+    suspend fun uploadIdentityPhoto(
+        epreuveId: String,
+        sessionId: String? = null,
+        photoType: String = "pre-exam",
+        imageDataUrl: String,
+    ): IdentityPhotoResponseDto {
+        return client.post("/api/sessions/identity-photo") {
+            setBody(
+                IdentityPhotoInputDto(
+                    epreuveId = epreuveId,
+                    sessionId = sessionId,
+                    photoType = photoType,
+                    image = imageDataUrl,
+                )
+            )
+        }.body()
+    }
 }

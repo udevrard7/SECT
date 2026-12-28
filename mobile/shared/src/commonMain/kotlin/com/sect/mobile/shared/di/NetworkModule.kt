@@ -31,4 +31,6 @@ val networkModule = module {
     single<AppApi> { AppApi(get()) }
     // SECT-MOBILE-PARITY-P0 : paiement Wave (GeniusPay) — routes publiques
     single<PaiementApi> { PaiementApi(get()) }
+    // SECT-MOBILE-PARITY-P0 : upload de documents de cours (multipart, R2 côté serveur)
+    single<DocumentApi> { DocumentApi(get()) }
 }

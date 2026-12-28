@@ -8,6 +8,7 @@ import com.sect.mobile.shared.domain.model.Reponse
 import com.sect.mobile.shared.domain.model.SessionPassation
 import com.sect.mobile.shared.domain.enum.TypeQuestion
 import com.sect.mobile.shared.domain.repository.SECTRepositoryInterface
+import com.sect.mobile.shared.network.api.SessionApi
 import com.sect.mobile.shared.notification.PushSubscriptionManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -16,6 +17,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+/** État de la photo d'identité pre-exam (SECT-MOBILE-PARITY-P0, verificationIdentite). */
+sealed interface IdentityPhotoState {
+    /** Pas encore capturée (l'épreuve exige la vérification ou l'utilisateur n'a pas encore agi). */
+    data object Pending : IdentityPhotoState
+    /** Upload en cours. */
+    data object Uploading : IdentityPhotoState
+    /** Enregistrée côté backend (R2 + IdentityPhoto). */
+    data object Done : IdentityPhotoState
+    /** Échec — message affichable, re-capture possible. */
+    data class Failed(val message: String) : IdentityPhotoState
+    /** Refusée par l'étudiant (autorisé par le web — « sera signalé »). */
+    data object Skipped : IdentityPhotoState
+}
 
 /**
  * ViewModel pour la passation d'une épreuve.
@@ -30,7 +45,9 @@ import kotlinx.coroutines.launch
  */
 class PassationViewModel(
     private val repository: SECTRepositoryInterface,
-    private val pushSubscriptionManager: PushSubscriptionManager
+    private val pushSubscriptionManager: PushSubscriptionManager,
+    // SECT-MOBILE-PARITY-P0 : photo d'identité pre-exam (POST /api/sessions/identity-photo)
+    private val sessionApi: SessionApi
 ) : ViewModel() {
 
     // ── État de la session ──
@@ -65,6 +82,58 @@ class PassationViewModel(
 
     private val _submitError = MutableStateFlow<String?>(null)
     val submitError: StateFlow<String?> = _submitError.asStateFlow()
+
+    // ── Photo d'identité pre-exam (SECT-MOBILE-PARITY-P0) ──
+    private val _identityPhoto = MutableStateFlow<IdentityPhotoState>(IdentityPhotoState.Pending)
+    val identityPhoto: StateFlow<IdentityPhotoState> = _identityPhoto.asStateFlow()
+
+    /**
+     * L'épreuve exige-t-elle la photo d'identité ? (miroir du web :
+     * proctoringActif && verificationIdentite — passation-page.tsx:1680.)
+     * Peut n'être évalué qu'une fois la session chargée (epreuve embarquée).
+     */
+    fun identityPhotoRequired(): Boolean {
+        val epreuve = (_session.value as? UiState.Success)?.data?.epreuve ?: return false
+        return epreuve.proctoringActif && epreuve.verificationIdentite
+    }
+
+    /**
+     * Upload la photo capturée (JPEG). L'épreuve est déjà démarrée côté backend
+     * au moment de la capture → sessionId transmis pour lier la photo.
+     */
+    fun uploadIdentityPhoto(jpegBytes: ByteArray) {
+        val session = (_session.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            _identityPhoto.value = IdentityPhotoState.Uploading
+            try {
+                // Data URL JPEG — le backend strip le préfixe « data:image/jpeg;base64, »
+                // s'il est présent et accepte le base64 brut sinon.
+                val dataUrl = "data:image/jpeg;base64," +
+                    android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
+                sessionApi.uploadIdentityPhoto(
+                    epreuveId = session.epreuveId,
+                    sessionId = session.id,
+                    photoType = "pre-exam",
+                    imageDataUrl = dataUrl,
+                )
+                _identityPhoto.value = IdentityPhotoState.Done
+            } catch (e: Exception) {
+                _identityPhoto.value = IdentityPhotoState.Failed(
+                    e.message ?: "Impossible d'envoyer la photo — réessayez"
+                )
+            }
+        }
+    }
+
+    /** Refus (autorisé, miroir du web : « Vous n'avez pas fourni de photo… signalé »). */
+    fun skipIdentityPhoto() {
+        _identityPhoto.value = IdentityPhotoState.Skipped
+    }
+
+    /** Re-capture après un échec. */
+    fun resetIdentityPhoto() {
+        _identityPhoto.value = IdentityPhotoState.Pending
+    }
 
     private var timerJob: Job? = null
     private var autoSaveJob: Job? = null
