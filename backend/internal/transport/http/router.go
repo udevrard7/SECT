@@ -456,6 +456,10 @@ func (s *Server) setupRouter(corsOrigins []string, authMiddleware func(http.Hand
 	r.Get("/health", s.health)
 	r.Get("/api/health", s.health)
 	r.Get("/api/health/db", s.healthDB)
+	// SECT-MOBILE-RESTORE-2 : version courante de l'app Android (distribution
+	// directe SANS Stores — page /download du web + update-check in-app).
+	// Public et statique (aucune DB), cf. app_distribution_handlers.go.
+	r.Get("/api/app/android", s.androidAppVersion)
 
 	// Auth routes publiques
 	// SECT-AUDIT-2026-12 (H2) : rate limiting par IP (+ IP+email pour le
