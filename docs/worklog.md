@@ -10095,3 +10095,91 @@ avec assembleDebug + tests AVANT commit)
   (action opérateur hors sandbox, déjà tracée) ; tester rc3 sur un vrai
   téléphone Android ; B9 consentement analytics avant l'ère des Stores ;
   P2 offline-first = la ligne de l'archive, pas son code.
+
+---
+
+## SECT-DEPLOY-VERCEL-1 — Déploiement production + résilience (28 décembre 2026, session déploiement)
+
+### 1. Demande
+
+« Effectue le déploiement, assure-toi que tout est fonctionnel et que la
+production est résiliente. » (jetons d'exploitation fournis en session :
+GitHub, Vercel, Neon, Render, Cloudflare — jamais affichés/retapés.)
+
+### 2. Diagnostic initial
+
+- **Frontend Vercel (sect.ftci.fr) EN RETARD** : /download et /privacy
+  répondaient 307 → /login?error=SessionExpired — le déploiement prod
+  datait du 29 octobre 2026 (commit 01273d9a) : l'intégration Git Vercel
+  (GitHub App) a cessé de créer des déploiements après cette date (les 3
+  derniers runs d'octobre sont CANCELED ; aucune trace des pushes de
+  nov./déc.). Toute la distribution directe (B2/B8) était invisible en
+  production malgré un backend à jour.
+- Backend OCI : /api/health OK (v0.2.0) ; /api/app/android → rc3 ✓.
+- Neon : migrations 149/149 clean, PostgreSQL 18.7.
+
+### 3. Livré (commits + 2 déploiements Vercel production manuels, vérifiés)
+
+- **Déploiement 1** — frontend courant (rc3) poussé en production via CLI
+  Vercel (token exploitant) : `vercel pull --environment=production` →
+  `vercel build --prod` → `vercel deploy --prebuilt --prod`. /download et
+  /privacy passent 307→**200** immédiatement.
+- **Piège documenté (rootDirectory)** : les déploiements CLI non-prébuilt
+  échouent (« Root Directory "frontend" does not exist » — le CLI uploade
+  depuis le cwd mais le builder serveur attend frontend/ à la racine de
+  l'upload) ; en prébuilt depuis frontend/, le CLI concatène
+  cwd+rootDirectory (« frontend/frontend » inexistant) si le project.json
+  LOCAL a des réglages périmés. Recette fiable : CLI **depuis la racine du
+  dépôt** (pull y écrit les réglages, build construit frontend/, deploy
+  --prebuilt trouve .vercel/output à la racine).
+- **Correction fallback rc3** (frontend/src/app/download/page.tsx) :
+  FALLBACK_APK_URL et le libellé initial « Version courante » restaient
+  rc2 — l'état no-JS de la page proposait l'APK rc2 (la version dynamique
+  via /api/app/android corrigeait en JS, mais le HTML servi était faux).
+  Passés à rc3 : cohérence HTML/JS/endpoint.
+- **Auto-déploiement résilient (SECT-DEPLOY-VERCEL-1)** : le canal Git
+  Vercel étant mort, nouveau workflow `.github/workflows/frontend-deploy.yml`
+  (push main → frontend/**) : Porte secret VERCEL_TOKEN (vert même sans
+  secret, deploy SKIPPÉ — même garde-fou que deploy-oci.yml) → project.json
+  écrit depuis secrets VERCEL_ORG_ID/VERCEL_PROJECT_ID (pattern documenté
+  Vercel pour CI) → pull → bun install → build prébuilt depuis la racine →
+  deploy --prebuilt --prod → **vérification post-déploiement** (/download
+  et /login doivent répondre 200 sur sect.ftci.fr, 6 retries de 10 s).
+  Secrets posés via l'API GitHub (scellés libsodium). Actions épinglées
+  (checkout v7.0.1, setup-bun v2 + bun 1.3.14 — parité frontend-ci.yml).
+- `.gitignore` (racine + frontend) : `.vercel`/`.env*` ajoutés (artefacts
+  du lien CLI, ajoutés automatiquement — conservés).
+
+### 4. Vérifications production (toutes OK ce jour)
+
+- sect.ftci.fr : / 200, /login 200, /download **200** (APK rc3 dans le
+  HTML no-JS + QR + instructions sources inconnues), /privacy **200**,
+  /api/health 200 via l'origine frontend (rewrite Vercel), /api/health/db
+  **up** (latence DB 43 ms — Vercel→OCI→Neon bout en bout), /api/app/android
+  → versionCode 4 / rc3.
+- APK GitHub : asset rc3 téléchargeable en anonyme (206 range request,
+  octets servis).
+- Neon (pooler eu-central-1) : PostgreSQL 18.7, 88 tables publiques,
+  schema_migrations **149 dirty=false**, table jobs (000144) présente,
+  taille 27 Mo.
+- Render (standby) : service SECT auto-déployé du push du jour (updatedAt
+  28 déc. 09:42 UTC), /health 200 (cold start 13 s — plan free, attendu),
+  **WORKERS_ENABLED=false** (posture standby correcte, pas d'actif-actif).
+- Sonde uptime (workflow_dispatch fraîche, run 318) : success — primaire
+  OCI via sect.ftci.fr/api/health/db + standby Render sondés.
+- CI : backend-ci / mobile-ci (iOS inclus) / frontend-ci verts sur
+  ccecac6d (rc3).
+
+### 5. Reste à faire / notes d'exploitation
+
+- **Intégration Git Vercel (GitHub App) toujours morte** : à révoquer/
+  réinstaller depuis dashboards (Vercel → Settings → Git, GitHub → Apps)
+  si on veut retrouver les previews Git ; le workflow frontend-deploy.yml
+  couvre la PRODUCTION indépendamment de ce canal.
+- Cloudflare : token fourni non requis pour ce déploiement (R2/Turnstile
+  déjà configurés côté backend ; aucun changement DNS — sect.ftci.fr est
+  géré par Vercel).
+- Vercel "Root Directory" du projet : inchangé (frontend) — restauré
+  après le déploiement manuel (patch temporaire null documenté ci-dessus).
+- B9 (consentement analytics) et P2 (offline-first) inchangés — cf.
+  roadmap mobile.

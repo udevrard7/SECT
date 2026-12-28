@@ -24,7 +24,7 @@ export const metadata: Metadata = {
  * Page publique (PUBLIC_PATHS dans proxy.ts).
  */
 const FALLBACK_APK_URL =
-  'https://github.com/udevrard7/SECT/releases/download/mobile-v1.0.0-rc2/SECT-android-1.0.0-rc2-release.apk'
+  'https://github.com/udevrard7/SECT/releases/download/mobile-v1.0.0-rc3/SECT-android-1.0.0-rc3-release.apk'
 
 const REFRESH_VERSION = `(function(){try{fetch('https://api.sect.ftci.fr/api/app/android').then(function(r){return r.json()}).then(function(v){var e=document.getElementById('app-version');var a=document.getElementById('download-apk');if(e&&v.versionName){e.textContent=v.versionName}if(a&&v.apkUrl){a.href=v.apkUrl}})}catch(e){}})();`
 
@@ -71,7 +71,7 @@ export default function DownloadPage() {
                 </li>
               </ul>
               <p className="text-xs text-muted-foreground">
-                Version courante : <span id="app-version">1.0.0-rc2</span> — rafraîchie depuis le
+                Version courante : <span id="app-version">1.0.0-rc3</span> — rafraîchie depuis le
                 serveur SECT.
               </p>
             </div>
