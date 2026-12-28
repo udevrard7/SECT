@@ -10,6 +10,7 @@ import com.sect.mobile.shared.network.realtime.MessagerieRealtimeService
 import com.sect.mobile.shared.network.api.AppApi
 import com.sect.mobile.shared.network.api.AuthApi
 import com.sect.mobile.shared.network.api.SessionApi
+import com.sect.mobile.shared.network.api.UserApi
 import com.sect.mobile.shared.notification.PushSubscriptionManager
 import com.sect.mobile.shared.platform.AndroidBiometricAuth
 import com.sect.mobile.shared.platform.AndroidHttpClientFactory
@@ -108,7 +109,7 @@ val appModule = module {
     // SECT-MOBILE-PARITY-P0 : upload de documents de cours (enseignant, R2)
     viewModel { DocumentUploadViewModel(get<com.sect.mobile.shared.network.api.DocumentApi>()) }
     viewModel { MessagerieViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>(), get()) }
-    viewModel { ProfileViewModel(get<SECTRepositoryInterface>()) }
+    viewModel { ProfileViewModel(get<SECTRepositoryInterface>(), get<UserApi>()) } // SECT-ACCOUNT-SELF-DELETE-1 : + suppression self-service
     // ViewModels ajoutés (SECT-MOBILE-CI-FIX-1) : corrections, resultats, devoirs
     viewModel { CorrectionsViewModel(get<SECTRepositoryInterface>(), get<CorrectionSessionHolder>()) }
     viewModel { ResultatsViewModel(get<SECTRepositoryInterface>()) }

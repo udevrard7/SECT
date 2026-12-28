@@ -162,6 +162,15 @@ type UserRepository interface {
 	// user introuvable ou déjà soft-deleted.
 	SoftDeleteUser(ctx context.Context, userID string) error
 
+	// SECT-ACCOUNT-SELF-DELETE-1 : soft-delete un user PAR LUI-MÊME
+	// (self-service RGPD, corbeille 90 jours). Contrairement à
+	// SoftDeleteUser, l'UPDATE passe en SystemClaims : la policy
+	// User_update exige is_admin() et bloquerait l'auto-suppression.
+	// La légitimité est établie en amont par DeleteOwnAccount (mot de
+	// passe vérifié) — le userID provient du JWT, jamais du body.
+	// Idempotence via deletedAt IS NULL (NotFoundError si déjà corbeille).
+	SoftDeleteSelf(ctx context.Context, userID string) error
+
 	// SECT-USER-CLEANUP-INFRA-1 : hard-delete en masse les users soft-deleted
 	// plus anciens que olderThanDays jours. Bypass RLS via SystemClaims (le
 	// worker tourne en tant que system). Retourne le nombre de lignes

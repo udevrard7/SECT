@@ -135,9 +135,12 @@ export default function PrivacyPage() {
                 jours ;
               </li>
               <li>
-                pour la <strong>suppression de votre compte</strong> : la demande entraîne la
-                fermeture du compte (corbeille de 90 jours) ; vos copies anonymisées peuvent être
-                conservées pour les obligations académiques de votre établissement.
+                pour la <strong>suppression de votre compte</strong>, directement depuis
+                l&apos;application mobile (Profil → « Supprimer mon compte », confirmée par votre
+                mot de passe) : la suppression entraîne la fermeture immédiate de toutes vos
+                sessions, la fermeture du compte (corbeille RGPD de 90 jours avant purge
+                définitive) ; vos copies anonymisées peuvent être conservées pour les obligations
+                académiques de votre établissement.
               </li>
             </ul>
             <p>

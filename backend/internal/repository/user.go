@@ -576,6 +576,35 @@ func (r *UserRepository) SoftDeleteUser(ctx context.Context, userID string) erro
 	})
 }
 
+// SoftDeleteSelf soft-delete un user PAR LUI-MÊME (self-service RGPD).
+// SECT-ACCOUNT-SELF-DELETE-1 : contrairement à SoftDeleteUser (RLS admin),
+// l'UPDATE passe en SystemClaims — la policy User_update exige is_admin()
+// et bloquerait l'auto-suppression.
+//
+// Garde-fous :
+//   - la légitimité est établie en amont par UserUseCase.DeleteOwnAccount
+//     (mot de passe bcrypt vérifié) ;
+//   - le userID vient du JWT (claims.UserID), jamais du body ;
+//   - idempotence : WHERE deletedAt IS NULL → NotFoundError si déjà corbeille.
+func (r *UserRepository) SoftDeleteSelf(ctx context.Context, userID string) error {
+	return db.WithTx(ctx, r.pool, db.SystemClaims(), func(tx pgx.Tx) error {
+		ct, err := tx.Exec(ctx, `
+                        UPDATE "User"
+                        SET "actif" = false,
+                            "deletedAt" = CURRENT_TIMESTAMP,
+                            "updatedAt" = CURRENT_TIMESTAMP
+                        WHERE "id" = $1 AND "deletedAt" IS NULL
+                `, userID)
+		if err != nil {
+			return fmt.Errorf("soft delete self: %w", err)
+		}
+		if ct.RowsAffected() == 0 {
+			return &domain.NotFoundError{Entity: "User", ID: userID}
+		}
+		return nil
+	})
+}
+
 // HardDeleteOrphanUsers hard-delete en masse les users soft-deleted plus
 // anciens que olderThanDays jours. Bypass RLS via SystemClaims (le worker
 // tourne en tant que system — la policy User_delete accepte is_system()).

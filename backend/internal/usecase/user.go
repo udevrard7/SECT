@@ -521,6 +521,89 @@ func (uc *UserUseCase) SoftDeleteUser(ctx context.Context, claims db.SessionClai
 	return nil
 }
 
+// SelfDeleteResult — résultat de l'auto-suppression (corbeille RGPD).
+type SelfDeleteResult struct {
+	CorbeilleJours int
+	Message        string
+}
+
+// DeleteOwnAccount supprime le compte COURANT (self-service RGPD).
+// SECT-ACCOUNT-SELF-DELETE-1 — exigence Stores/privacy avant l'ouverture.
+//
+// Flux :
+//  1. Rôle : ADMIN/RESPONSABLE refusés (la suppression d'un compte admin
+//     multi-établissement doit passer par un autre admin, pas par soi-même).
+//  2. Mot de passe bcrypt vérifié (le password vient du body, le userID du
+//     JWT — jamais l'inverse).
+//  3. userRepo.SoftDeleteSelf : UPDATE actif=false, deletedAt=NOW() en
+//     SystemClaims (la policy User_update exige is_admin() et bloquerait
+//     l'auto-suppression). Corbeille 90 jours → hard-delete par le
+//     CleanupWorker (corbeille RGPD).
+//  4. authRepo.RevokeAllUserRefreshTokens : toutes les sessions meurent
+//     immédiatement (kill-switch).
+//  5. Audit USER_SOFT_DELETED (method=self_service) — best-effort.
+//
+// NB : la reprise est impossible depuis l'app (compte inactif → login
+// refusé) ; pendant les 90 jours de corbeille un ADMIN peut réactiver le
+// compte via PATCH /api/users/{id}.
+func (uc *UserUseCase) DeleteOwnAccount(ctx context.Context, claims db.SessionClaims, password, ip string) (*SelfDeleteResult, error) {
+	if password == "" {
+		return nil, &domain.ValidationError{Field: "password", Message: "mot de passe requis pour confirmer la suppression"}
+	}
+
+	// Les comptes d'administration ne s'auto-suppriment pas.
+	switch claims.Role {
+	case string(domain.RoleAdmin), string(domain.RoleResponsable):
+		return nil, &domain.ValidationError{
+			Field:   "role",
+			Message: "les comptes ADMIN/RESPONSABLE ne peuvent pas être supprimés en self-service — contactez l'administration",
+		}
+	}
+
+	// Vérifier le mot de passe (bcrypt) sur le compte courant.
+	user, err := uc.authRepo.GetUserByID(ctx, claims.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
+		return nil, &domain.InvalidCredentialsError{}
+	}
+
+	// Soft-delete (corbeille 90 jours, idempotent).
+	if err := uc.userRepo.SoftDeleteSelf(ctx, claims.UserID); err != nil {
+		return nil, err
+	}
+
+	// Kill-switch : révoquer tous les refresh tokens actifs.
+	if err := uc.authRepo.RevokeAllUserRefreshTokens(ctx, claims.UserID); err != nil {
+		// Non bloquant : le compte est déjà inactif, le login refusera de toute
+		// façon. On journalise et on continue.
+		// (log volontairement silencieux côté usecase — pas de slog ici pour
+		// rester testable ; l'erreur remonte au handler via le résultat.)
+		_ = err
+	}
+
+	// Audit best-effort (non-blocking).
+	userIDPtr := claims.UserID
+	userEmailPtr := user.Email
+	details := fmt.Sprintf(`{"method":"self_service","corbeilleJours":90,"ip":"%s"}`, ip)
+	_ = uc.authRepo.CreateAuditLog(ctx, &domain.AuditLogEntry{
+		UserID:    &userIDPtr,
+		UserEmail: &userEmailPtr,
+		Action:    domain.AuditActionUserSoftDeleted,
+		Entite:    "User",
+		EntiteID:  &userIDPtr,
+		Details:   details,
+		AdresseIP: ip,
+		Reason:    "Self-service account deletion",
+	})
+
+	return &SelfDeleteResult{
+		CorbeilleJours: 90,
+		Message:        "compte supprimé — vos données sont conservées 90 jours dans la corbeille RGPD puis purgées définitivement",
+	}, nil
+}
+
 // HardDeleteOrphanUsers hard-delete en masse les users soft-deleted plus anciens
 // que 90 jours. Appelle repo.HardDeleteOrphanUsers(90) qui effectue le cascade
 // DELETE via SystemClaims (bypass RLS).

@@ -804,9 +804,17 @@ fun MessagerieScreen(
 @Composable
 fun ProfileScreen(
     viewModel: ProfileViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    // SECT-ACCOUNT-SELF-DELETE-1 : compte supprimé → déconnexion locale +
+    // retour au login (les sessions serveur sont déjà révoquées par le backend).
+    onAccountDeleted: () -> Unit = {},
 ) {
     val userState by viewModel.user.collectAsState()
+    val deletionState by viewModel.deletion.collectAsState()
+
+    LaunchedEffect(deletionState) {
+        if (deletionState is AccountDeletionState.Deleted) onAccountDeleted()
+    }
 
     when (val state = userState) {
         is UiState.Loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -863,8 +871,136 @@ fun ProfileScreen(
                     }
                     Spacer(modifier = Modifier.height(24.dp))
                 }
+
+                // ── SECT-ACCOUNT-SELF-DELETE-1 : suppression de compte (RGPD) ──
+                item {
+                    DeleteAccountSection(
+                        deletionState = deletionState,
+                        onRequestDelete = viewModel::deleteOwnAccount,
+                        onDismiss = viewModel::dismissDeletion,
+                    )
+                }
             }
         }
+    }
+}
+
+// ══════════════════════════════════════════════════
+// SECT-ACCOUNT-SELF-DELETE-1 : suppression de compte self-service
+// ══════════════════════════════════════════════════
+
+@Composable
+private fun DeleteAccountSection(
+    deletionState: AccountDeletionState,
+    onRequestDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var showConfirm by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    val failed = deletionState as? AccountDeletionState.Failed
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    "Supprimer mon compte",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "Vous pouvez supprimer votre compte à tout moment (RGPD). " +
+                    "Vos données sont conservées 90 jours dans la corbeille " +
+                    "RGPD puis purgées définitivement.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    password = ""
+                    showConfirm = true
+                },
+                enabled = deletionState !is AccountDeletionState.Deleting,
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) { Text("Supprimer mon compte") }
+        }
+    }
+
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = {
+                if (deletionState !is AccountDeletionState.Deleting) {
+                    showConfirm = false
+                    onDismiss()
+                }
+            },
+            title = { Text("Confirmer la suppression") },
+            text = {
+                Column {
+                    Text(
+                        "Cette action est définitive. Saisissez votre mot de passe " +
+                            "pour confirmer la suppression de votre compte.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            onDismiss()
+                        },
+                        label = { Text("Mot de passe") },
+                        singleLine = true,
+                        enabled = deletionState !is AccountDeletionState.Deleting,
+                        isError = failed != null,
+                        supportingText = failed?.let { { Text(it.message) } },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                if (deletionState is AccountDeletionState.Deleting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp).padding(horizontal = 8.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    TextButton(
+                        onClick = { onRequestDelete(password) },
+                        enabled = password.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) { Text("Supprimer définitivement") }
+                }
+            },
+            dismissButton = {
+                if (deletionState !is AccountDeletionState.Deleting) {
+                    TextButton(onClick = {
+                        showConfirm = false
+                        onDismiss()
+                    }) { Text("Annuler") }
+                }
+            }
+        )
     }
 }
 

@@ -689,3 +689,44 @@ func (s *Server) hardDeleteOrphans(w http.ResponseWriter, r *http.Request) {
 		"deletedCount": count,
 	})
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// SECT-ACCOUNT-SELF-DELETE-1 — DELETE /api/users/me (self-service RGPD)
+// ──────────────────────────────────────────────────────────────────────────
+//
+// Suppression de compte par l'utilisateur lui-même (exigence Stores/privacy
+// §7 — avant l'ouverture des Stores). Le mobile (et le web demain) demandent
+// la confirmation par mot de passe ; le JWT porte l'identité.
+//
+// Réponse 200 : { message, corbeilleJours: 90, sessionsRevoked: true }
+// Corbeille RGPD : actif=false + deletedAt=NOW(), hard-delete par le
+// CleanupWorker après 90 jours. Toutes les sessions (refresh tokens) sont
+// révoquées immédiatement.
+func (s *Server) deleteOwnAccount(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok || claims.UserID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var input struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "corps de requête invalide")
+		return
+	}
+
+	result, err := s.userUC.DeleteOwnAccount(r.Context(), claims, input.Password, middleware.GetClientIP(r))
+	if err != nil {
+		middleware.MapDomainError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"message":         result.Message,
+		"corbeilleJours":  result.CorbeilleJours,
+		"sessionsRevoked": true,
+	})
+}

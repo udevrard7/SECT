@@ -441,7 +441,15 @@ fun SECTNavigation(
                 val profileAuthVM: AuthViewModel = koinViewModel()
                 ProfileScreen(
                     viewModel = profileVM,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    // SECT-ACCOUNT-SELF-DELETE-1 : compte supprimé → déconnexion
+                    // locale (les sessions serveur sont déjà révoquées) + login.
+                    onAccountDeleted = {
+                        profileAuthVM.logout()
+                        navController.navigate(Routes.LOGIN) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
                 )
             }
 

@@ -103,4 +103,17 @@ class UserApi(private val client: HttpClient) {
     suspend fun unlock(id: String) {
         client.post("/api/users/$id/unlock")
     }
+
+    /**
+     * SECT-ACCOUNT-SELF-DELETE-1 : suppression de SON compte (self-service RGPD).
+     * DELETE /api/users/me — body { password } (confirmation).
+     *
+     * Soft-delete + corbeille 90 jours côté backend, refresh tokens révoqués
+     * immédiatement. 401 si mot de passe incorrect, 400 si vide/ADMIN/RESPONSABLE.
+     */
+    suspend fun deleteOwnAccount(password: String) {
+        client.delete("/api/users/me") {
+            setBody(mapOf("password" to password))
+        }
+    }
 }

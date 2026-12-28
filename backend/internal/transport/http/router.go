@@ -574,6 +574,10 @@ func (s *Server) setupRouter(corsOrigins []string, authMiddleware func(http.Hand
 
 		// /api/me
 		r.With(middleware.RequireAuth).Get("/api/me", s.me)
+		// SECT-ACCOUNT-SELF-DELETE-1 : suppression de compte self-service
+		// (RGPD/Stores §7). Confirmé par mot de passe ; soft-delete + corbeille
+		// 90 jours + révocation immédiate des refresh tokens.
+		r.With(middleware.RequireAuth).Delete("/api/users/me", s.deleteOwnAccount)
 		r.With(middleware.RequireAuth).Post("/api/auth/change-password", s.changePassword)
 
 		// SECT-NOTIF-TELEGRAM-1 : liaison du compte Telegram (profil —
