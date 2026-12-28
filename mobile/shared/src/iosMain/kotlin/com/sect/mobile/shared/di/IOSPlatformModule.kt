@@ -8,12 +8,6 @@ import com.sect.mobile.shared.cache.TokenCache
 import com.sect.mobile.shared.data.cache.IOSPreferencesCache
 import com.sect.mobile.shared.data.cache.PreferencesCache
 import com.sect.mobile.shared.network.api.AuthApi
-import com.sect.mobile.shared.network.upload.IdentityPhotoService
-import com.sect.mobile.shared.network.upload.IOSIdentityPhotoService
-import com.sect.mobile.shared.network.upload.IOSR2UploadService
-import com.sect.mobile.shared.network.upload.R2UploadService
-import com.sect.mobile.shared.offline.IOSOfflineQueueService
-import com.sect.mobile.shared.offline.OfflineQueueService
 import com.sect.mobile.shared.platform.BiometricAuth
 import com.sect.mobile.shared.platform.HttpClientFactory
 import com.sect.mobile.shared.platform.IOSBiometricAuth
@@ -29,7 +23,6 @@ import kotlinx.coroutines.SupervisorJob
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import org.koin.mp.KoinPlatform
-import platform.UIKit.UIViewController
 
 /**
  * iOS platform-specific Koin module.
@@ -54,8 +47,6 @@ import platform.UIKit.UIViewController
  */
 val iosPlatformModule = module {
     // -- Configuration --
-    // SECT-MOBILE-PROD-1 : l'app mobile consomme le MÊME backend que l'app web.
-    // L'app web (Vercel) proxie /api/* vers https://api.sect.ftci.fr (VM2 OCI + Caddy).
     single<String>(named("apiBaseUrl")) {
         "https://api.sect.ftci.fr"
     }
@@ -63,18 +54,6 @@ val iosPlatformModule = module {
     // -- Platform-specific singletons --
 
     single<HttpClientFactory> { IOSHttpClientFactory() }
-
-    // SECT-MOBILE-UPLOAD-1 : service d'upload vers Cloudflare R2 (iOS)
-    single<R2UploadService> { IOSR2UploadService() }
-
-    // SECT-MOBILE-OFFLINE-1 : file d'attente hors-ligne (iOS, UserDefaults)
-    single<OfflineQueueService> { IOSOfflineQueueService() }
-
-    // SECT-MOBILE-PROCTORING-1 : service de capture photo d'identité (iOS)
-    // Nécessite un UIViewController — fournie via factory depuis l'UI (SECTApp).
-    factory<IdentityPhotoService> { (viewController: UIViewController) ->
-        IOSIdentityPhotoService(viewController)
-    }
 
     single<HttpClient> {
         val factory = get<HttpClientFactory>()
