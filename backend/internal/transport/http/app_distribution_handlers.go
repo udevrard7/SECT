@@ -34,7 +34,7 @@ func (s *Server) androidAppVersion(w http.ResponseWriter, r *http.Request) {
 func (s *Server) androidAppVersionPayload() map[string]any {
 	// Les B2B (memory-cache léger côté exploitant) : la web app /download
 	// et l'app mobile in-app update consultent la même source.
-	versionCode := 3 // versionCode du build courant (mobile-v1.0.0-rc2)
+	versionCode := 4 // versionCode du build courant (mobile-v1.0.0-rc3)
 	if raw := os.Getenv("APP_ANDROID_VERSION_CODE"); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
 			versionCode = v
@@ -42,13 +42,16 @@ func (s *Server) androidAppVersionPayload() map[string]any {
 			slog.Warn("APP_ANDROID_VERSION_CODE invalide — défaut conservé", "valeur", raw)
 		}
 	}
-	versionName := "1.0.0-rc2"
+	versionName := "1.0.0-rc3"
 	if raw := os.Getenv("APP_ANDROID_VERSION_NAME"); raw != "" {
 		versionName = raw
 	}
 	// URL stable du binaire signé (GitHub Release — pré-release
-	// mobile-v1.0.0-rc2 ; l'URL est déterministe, créée AVANT le déploiement).
-	apkURL := "https://github.com/udevrard7/SECT/releases/download/mobile-v1.0.0-rc2/SECT-android-1.0.0-rc2-release.apk"
+	// mobile-v1.0.0-rc3 ; l'URL est déterministe, créée AVANT le déploiement).
+	// NOTE rc3 : nouvelle clé de signature (l'ancienne keystore a été perdue) —
+	// rc2 installé doit être désinstallé avant rc3 (documenté dans les notes
+	// de release + /download).
+	apkURL := "https://github.com/udevrard7/SECT/releases/download/mobile-v1.0.0-rc3/SECT-android-1.0.0-rc3-release.apk"
 	if raw := os.Getenv("APP_ANDROID_APK_URL"); raw != "" {
 		apkURL = raw
 	}
