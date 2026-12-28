@@ -9741,3 +9741,87 @@ visibilité des questions d'entraînement 000147) sont actifs ; la FK
 ReviewItem↔Flashcard (000148) est désormais bookkeepée. Règle rappelée :
 toute évolution de schéma passe par golang-migrate — jamais d'ALTER manuel
 sur prod, sinon drift + état dirty.
+
+## SECT-RUST-WORKER-RESILIENCE-1 — Résilience de la délégation Go → worker Rust : contrat versionné, statut confirmé, disjoncteur, classification, tests (28 décembre 2026)
+
+### 1. Demande
+
+Compléter la résilience et la fiabilité de la délégation de tâches entre le
+backend Go (`backend/`) et le worker Rust (`worker-rs/`), sans changer le
+comportement visible par les utilisateurs ni les chemins existants, six
+tâches dans l'ordre, une tâche = un commit, tests lancés avant chaque commit.
+
+### 2. Livré — un commit par tâche
+
+1. `dd02a0d7` — **Contrat versionné.** `jobs.ContractVersion = 1` posé par
+   les producteurs Go (constructeurs TYPÉS + `encoding/json` à la place des
+   `Sprintf %q` : l'échappement Go n'est pas de l'échappement JSON, un
+   caractère de contrôle aurait produit un JSONB invalide) ;
+   `handlers::contract_gate` côté Rust AVANT tout dispatch : version
+   inconnue/illisible = Permanent explicite, absent/null = 1 (jobs en file
+   pendant un déploiement croisé). Le job chaîné `document.analyze` produit
+   par Rust porte la même enveloppe. Clés et valeurs des trois contrats
+   strictement inchangés (dédoublonnage `payload->>'…'` inclus).
+2. `a3d56ff0` — **Statut confirmé.** `LookupJob` (statut par identifiant,
+   `ErrJobNotFound`), `ConfirmOutcome` (UPDATE garde : un statut terminal
+   reçu deux fois est ignoré — pas de second finishedAt, pas de double
+   comptage), `AwaitOutcome` (attente bornée par le contexte). Les deux
+   consommateurs Go (`document.analyze`, `correction.grade`) finalisent
+   désormais par `ConfirmOutcome` — même écriture, idempotente.
+3. `83ff25b8` — **Disjoncteur** (`jobs/breaker.go`, `github.com/sony/gobreaker
+   v1.0.0`, ajouté à go.mod). Fermé / ouvert / semi-ouvert (MaxRequests 1 =
+   UNE sonde décide). Ouverture : 5 échecs consécutifs OU > 50 % d'échecs
+   sur 60 s (à partir de 5 requêtes). Signal de panne = SONDAGE DE LA FILE
+   (job Rust `pending` dont `runAfter` est passé de > 30 min, ou
+   `processing` > 30 min — un worker vivant n'en laisse jamais ; aucun
+   heartbeat Rust, aucun schéma neuf). Ouvert → repli (plus de sonde ni
+   d'INSERT pendant 2 min) ; semi-ouvert → la prochaine délégation EST la
+   sonde, succès = fermeture. Env : `RUST_BREAKER_CONSECUTIVE_FAILURES`,
+   `RUST_BREAKER_WINDOW_FAIL_PCT`, `RUST_BREAKER_WINDOW`,
+   `RUST_BREAKER_OPEN_TIMEOUT`, `RUST_WORKER_STALL`, `RUST_PROBE_TTL`
+   (documentés dans backend/.env.example). Métriques `rust_breaker_open`
+   (0/1) et `rust_jobs_stalled` au catalogue /monitoring. Câblage :
+   `ConfigureDelegation` dans main.go ; `EnsureContenuTexte` prend le path
+   Go quand `jobs.CanDelegate` est faux ; similarity n'enfile rien tant que
+   `IsUnavailable`. `USE_RUST_WORKER=false` : rien ne change.
+4. `280e7bdd` — **Classification** en tête de jobs.go + ADR-0014 §7 :
+   `document.extract` et `correction.grade` = repli OBLIGATOIRE ;
+   `similarity.epreuve` = la file suffit (pas de repli complet).
+5. `a9e37f22` — **Tests de contrat** : Go (9, `-race`, sans base — clés
+   exactes, version entière, valeurs, JSON strict avec caractères hostiles,
+   miroir `RustHandledTypes`, `Terminal`, `ConfirmOutcome` non terminal,
+   `IsUnavailable`) ; Rust (14 : gate accepte 1 / absent / null, refuse 2,
+   0, 99 et tout champ non entier ; backoff 30 s × tentative, plafond 600 s,
+   jamais nul ; abandon permanent / épuisé / maxAttempts incohérent ;
+   `normalize_dsn`).
+6. `dc68a4b7` — **Test de panne** (8 tests, mock sans base, 20 répétitions
+   `-race` sans scintillement) : worker arrêté → 5 échecs sans INSERT avec
+   repli à chaque fois → ouvert → ErrCircuitOpen sans aucune sonde →
+   worker revenu → semi-ouvert : UNE sonde fraîche, enfilement repris,
+   fermé. Deux défauts réels corrigés par les tests : la sonde semi-ouverte
+   lisait le cache `ProbeTTL` (un `OpenTimeout` plus court que `ProbeTTL`
+   voyait un worker revenu comme mort) ; le plancher « à partir de N
+   requêtes » du ratio était couplé au seuil consécutif (découplé :
+   `windowMinRequests = 5`).
+
+### 3. Résultats
+
+`go build ./...` ✓, `go vet ./...` ✓, `go test ./... -race -timeout=5m` ✓
+(commande CI), `golangci-lint 2.14.0 run ./...` → **0 issue**, gofmt ✓ ;
+`cargo test` → **14/14**, `cargo build` sans avertissement ; zones Rust
+ajoutées conformes rustfmt (le reste du dépôt ne l'était pas déjà — non
+touché, cargo fmt/clippy ne sont pas dans la CI).
+
+### 4. Décisions humaines
+
+- **Seuils en production** : 30 min de staleness (planchers nocturnes 15 min
+  + reaper 20 min), 5 échecs consécutifs (~25 min si seuls les ticks
+  similarity de 5 min pilotent, plus vite avec des uploads), 2 min avant la
+  sonde semi-ouverte. Env-overridables sans redéploiement de code.
+- **Règle d'alerte système** `rust-breaker-ouvert` (SUP_EGAL 1) non seedée :
+  à créer depuis l'onglet Alertes (le catalogue l'accepte).
+- **Render (standby)** : `USE_RUST_WORKER=false` par défaut — le disjoncteur
+  y est inactif ; la sonde verrait la file commune si le flag y était posé.
+- **Dépendance de test écartée** : pas de mock pgx (pgxmock) — les
+  fonctions SQL de T2 sont couvertes par la vérification E2E, les chemins
+  purs par les tests.
