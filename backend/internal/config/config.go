@@ -143,6 +143,17 @@ type Config struct {
 	// le path Go reprend au tick suivant).
 	UseRustWorker bool
 
+	// SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de la délégation au worker
+	// Rust (internal/jobs/breaker.go). Fermé / ouvert / semi-ouvert ; ouvert
+	// → Go prend SEUL ses chemins de repli, semi-ouvert → la prochaine
+	// délégation sonde le worker et referme s'il est revenu.
+	RustBreakerConsecutiveFailures uint32        // RUST_BREAKER_CONSECUTIVE_FAILURES (défaut 5)
+	RustBreakerWindowFailPct       float64       // RUST_BREAKER_WINDOW_FAIL_PCT (défaut 50)
+	RustBreakerWindow              time.Duration // RUST_BREAKER_WINDOW (défaut 60 s) — fenêtre « courte »
+	RustBreakerOpenTimeout         time.Duration // RUST_BREAKER_OPEN_TIMEOUT (défaut 2 min)
+	RustWorkerStall                time.Duration // RUST_WORKER_STALL (défaut 30 min) — sonde de file
+	RustProbeTTL                   time.Duration // RUST_PROBE_TTL (défaut 15 s) — cache de sonde
+
 	// SECT-PERF-1 (vigilance 5 + durabilité des corrections, rapport
 	// d'audit Phase 1) : file DURABLE pour les corrections IA.
 	// false (défaut) → CorrectionQueue (canal Go buf 500 — drop silencieux
@@ -250,6 +261,15 @@ func Load() (*Config, error) {
 		// seed-once sur la VM2 par deploy-oci.yml).
 		UseRustWorker: getEnvBool("USE_RUST_WORKER", false),
 
+		// SECT-RUST-WORKER-RESILIENCE-1 : seuils du disjoncteur de délégation.
+		// Valeurs nulles = défauts de jobs.DelegationOptions.withDefaults.
+		RustBreakerConsecutiveFailures: getEnvUint("RUST_BREAKER_CONSECUTIVE_FAILURES"),
+		RustBreakerWindowFailPct:       getEnvFloat("RUST_BREAKER_WINDOW_FAIL_PCT"),
+		RustBreakerWindow:              getEnvDuration("RUST_BREAKER_WINDOW"),
+		RustBreakerOpenTimeout:         getEnvDuration("RUST_BREAKER_OPEN_TIMEOUT"),
+		RustWorkerStall:                getEnvDuration("RUST_WORKER_STALL"),
+		RustProbeTTL:                   getEnvDuration("RUST_PROBE_TTL"),
+
 		// SECT-PERF-1 : corrections IA sur file DURABLE (défaut false —
 		// comportement inchangé ; activé sur VM2 après validation).
 		UseJobsCorrection: getEnvBool("USE_JOBS_CORRECTION", false),
@@ -335,6 +355,50 @@ func getEnvBool(key string, fallback bool) bool {
 		fmt.Printf("[config] %s invalide (%q) → défaut %v\n", key, raw, fallback)
 		return fallback
 	}
+}
+
+// SECT-RUST-WORKER-RESILIENCE-1 : lecteurs optionnels — variable absente
+// ou vide → valeur nulle (le défaut vit dans jobs.DelegationOptions, UNE
+// seule source) ; valeur présente mais invalide → avertit et garde le
+// défaut (jamais un démarrage refusé pour un seuil de disjoncteur).
+func getEnvUint(key string) uint32 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil {
+		fmt.Printf("[config] %s invalide (%q) → défaut\n", key, raw)
+		return 0
+	}
+	return uint32(v)
+}
+
+func getEnvFloat(key string) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		fmt.Printf("[config] %s invalide (%q) → défaut\n", key, raw)
+		return 0
+	}
+	return v
+}
+
+// getEnvDuration accepte la syntaxe Go ("90s", "2m", "1h30m").
+func getEnvDuration(key string) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return 0
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil || v <= 0 {
+		fmt.Printf("[config] %s invalide (%q) → défaut\n", key, raw)
+		return 0
+	}
+	return v
 }
 
 // getSessionIdleTimeout lit SESSION_IDLE_MINUTES (défaut 60, 0 = désactivé).

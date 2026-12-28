@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	appdb "github.com/udevrard7/sect/backend/internal/db"
+	"github.com/udevrard7/sect/backend/internal/jobs"
 )
 
 // AlertingConfig — configuration des canaux externes (ADR-0012 §4).
@@ -70,6 +71,9 @@ var MetricCatalog = []MetricDef{
 	{"replica_lag_min", "Fraîcheur réplique (RPO vécu)", " min", "now() − max(createdAt RequestLog) sur la réplique 5433 — règle replica-fraicheur : ≥ 90 min = 3 fenêtres grille M1 manquées (voie D dégradée)"},
 	{"backup_age_h", "Âge du dernier backup", " h", "Fichier last_success du pipeline sect_backup (staging monté ro) — règle backup-fraicheur : ≥ 36 h (alignée watchdog §5-3) ; voie B = RPO break-glass"},
 	{"disk_free_pct", "Disque libre VM", " %", "statfs / de la VM OCI (maillon fragile ADR-0013 §3 : un disque plein tuerait API + réplique + DR) — règle disque-libre : ≤ 15 %"},
+	// SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de la délégation au worker Rust.
+	{"rust_breaker_open", "Disjoncteur worker Rust ouvert", "0/1", "1 = délégation au worker Rust suspendue (disjoncteur ouvert/semi-ouvert), Go sur ses chemins de repli — règle rust-breaker-ouvert : SUP_EGAL 1"},
+	{"rust_jobs_stalled", "Jobs Rust non drainés", "", "Jobs des types traités par le worker Rust pending/processing au-delà de RUST_WORKER_STALL (30 min) — worker arrêté, VM suspendue ou débordée"},
 }
 
 // metricDefs — index du catalogue par clé.
@@ -154,6 +158,14 @@ type MetricsSnapshot struct {
 	BackupAgeOK   bool
 	DiskFreePct   float64
 	DiskFreeOK    bool
+
+	// SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de délégation au worker
+	// Rust (jobs.DelegationStatus — mémoire, toujours évaluable) et jobs
+	// Rust non drainés (requête jobs — ok=false si la base ne répond pas).
+	RustBreakerState  string
+	RustBreakerOpen   int
+	RustJobsStalled   int
+	RustJobsStalledOK bool
 }
 
 // Value retourne la valeur numérique d'une métrique du catalogue
@@ -193,6 +205,10 @@ func (m MetricsSnapshot) Value(metric string) (float64, bool) {
 		return m.BackupAgeH, m.BackupAgeOK
 	case "disk_free_pct":
 		return m.DiskFreePct, m.DiskFreeOK
+	case "rust_breaker_open":
+		return float64(m.RustBreakerOpen), true
+	case "rust_jobs_stalled":
+		return float64(m.RustJobsStalled), m.RustJobsStalledOK
 	}
 	return 0, false
 }
@@ -274,6 +290,18 @@ func CollectMetrics(ctx context.Context, pool *pgxpool.Pool, claims appdb.Sessio
 		m.DBDown = true
 	} else {
 		m.DBLatencyMs = time.Since(pingStart).Milliseconds()
+	}
+
+	// SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de délégation (mémoire) et
+	// jobs Rust non drainés (requête jobs sous claim system, own tx).
+	// Best-effort : base muette → RustJobsStalledOK=false (jamais un 0 silencieux).
+	brk := jobs.DelegationStatus()
+	m.RustBreakerState = string(brk.State)
+	if brk.State != jobs.DelegationClosed {
+		m.RustBreakerOpen = 1
+	}
+	if n, ok := jobs.StalledJobs(ctx, pool); ok {
+		m.RustJobsStalled, m.RustJobsStalledOK = n, true
 	}
 
 	// Workers en erreur (registre in-memory, nil-safe).

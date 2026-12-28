@@ -115,6 +115,16 @@ func (w *SimilarityWorker) checkAndProcess(ctx context.Context) {
 			"epreuves", len(epreuves), "comparables", len(comparables))
 		for _, ep := range comparables {
 			inserted, err := jobs.EnqueueSimilarityEpreuve(ctx, w.dbPool, ep.ID, ep.EtablissementID, ep.SeuilSimilarite)
+			if jobs.IsUnavailable(err) {
+				// SECT-RUST-WORKER-RESILIENCE-1 : worker Rust indisponible (sonde
+				// de file en échec ou disjoncteur ouvert). Pour similarity.epreuve
+				// la FILE SUFFIT — pas de repli : les jobs déjà en file attendent
+				// le retour du worker, et ce tick ne réenfile rien (le prochain
+				// cycle réessaie — rien à calculer ici de toute façon).
+				w.logger.Warn("Similarity: worker Rust indisponible — aucun enfilement ce cycle (la file suffit)",
+					"error", err)
+				return
+			}
 			if err != nil {
 				w.logger.Error("Similarity: enqueue job rust failed",
 					"epreuveId", ep.ID, "error", err)

@@ -17,6 +17,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/joho/godotenv v1.5.1
 	github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa
+	github.com/sony/gobreaker v1.0.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sync v0.25.0
 )

@@ -124,6 +124,8 @@ func payloadJSON(v any) (string, error) {
 // peut donc pas empiler N jobs identiques pendant que Rust traite.
 // Retourne true si le job a été inséré, false si dédoublonné.
 func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID, etablissementID string, seuil float64) (bool, error) {
+	// Disjoncteur de délégation (breaker.go) : sonde de file AVANT l'INSERT ;
+	// ErrCircuitOpen / ErrWorkerStalled = worker indisponible (IsUnavailable).
 	payload, err := payloadJSON(similarityEpreuvePayload{
 		Version:         ContractVersion,
 		EpreuveID:       epreuveID,
@@ -134,26 +136,28 @@ func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID
 		return false, err
 	}
 	var jobID string
-	err = db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
-                        INSERT INTO "jobs" ("id", "type", "payload")
-                        SELECT $1, 'similarity.epreuve', $2::jsonb
-                        WHERE NOT EXISTS (
-                                SELECT 1 FROM "jobs"
-                                WHERE "type" = 'similarity.epreuve'
-                                  AND "payload"->>'epreuveId' = $3
-                                  AND "status" <> 'done'
-                                  AND "createdAt" > CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                        )
-                        RETURNING "id"
-                `, uuid.NewString(), payload, epreuveID).Scan(&jobID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // doublon dédoublonné — cas nominal, pas une erreur
-		}
-		if err != nil {
-			return fmt.Errorf("insert similarity.epreuve job: %w", err)
-		}
-		return nil
+	err = delegate(ctx, func() error {
+		return db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
+			err := tx.QueryRow(ctx, `
+	                        INSERT INTO "jobs" ("id", "type", "payload")
+	                        SELECT $1, 'similarity.epreuve', $2::jsonb
+	                        WHERE NOT EXISTS (
+	                                SELECT 1 FROM "jobs"
+	                                WHERE "type" = 'similarity.epreuve'
+	                                  AND "payload"->>'epreuveId' = $3
+	                                  AND "status" <> 'done'
+	                                  AND "createdAt" > CURRENT_TIMESTAMP - INTERVAL '24 hours'
+	                        )
+	                        RETURNING "id"
+	                `, uuid.NewString(), payload, epreuveID).Scan(&jobID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // doublon dédoublonné — cas nominal, pas une erreur
+			}
+			if err != nil {
+				return fmt.Errorf("insert similarity.epreuve job: %w", err)
+			}
+			return nil
+		})
 	})
 	return jobID != "", err
 }
@@ -190,25 +194,27 @@ func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID,
 		return false, err
 	}
 	var jobID string
-	err = db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
-                        INSERT INTO "jobs" ("id", "type", "payload", "priority")
-                        SELECT $1, 'document.extract', $2::jsonb, 50
-                        WHERE NOT EXISTS (
-                                SELECT 1 FROM "jobs"
-                                WHERE "type" = 'document.extract'
-                                  AND "payload"->>'documentId' = $3
-                                  AND "status" IN ('pending', 'processing')
-                        )
-                        RETURNING "id"
-                `, uuid.NewString(), payload, documentID).Scan(&jobID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // doublon dédoublonné — cas nominal, pas une erreur
-		}
-		if err != nil {
-			return fmt.Errorf("insert document.extract job: %w", err)
-		}
-		return nil
+	err = delegate(ctx, func() error {
+		return db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
+			err := tx.QueryRow(ctx, `
+	                        INSERT INTO "jobs" ("id", "type", "payload", "priority")
+	                        SELECT $1, 'document.extract', $2::jsonb, 50
+	                        WHERE NOT EXISTS (
+	                                SELECT 1 FROM "jobs"
+	                                WHERE "type" = 'document.extract'
+	                                  AND "payload"->>'documentId' = $3
+	                                  AND "status" IN ('pending', 'processing')
+	                        )
+	                        RETURNING "id"
+	                `, uuid.NewString(), payload, documentID).Scan(&jobID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // doublon dédoublonné — cas nominal, pas une erreur
+			}
+			if err != nil {
+				return fmt.Errorf("insert document.extract job: %w", err)
+			}
+			return nil
+		})
 	})
 	return jobID != "", err
 }

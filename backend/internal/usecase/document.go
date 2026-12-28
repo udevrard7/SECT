@@ -438,7 +438,11 @@ func (uc *DocumentUseCase) EnsureContenuTexte(ctx context.Context, claims db.Ses
 	// (le calcul part au worker Rust) ; l'appelant (analyzeDocument) enfile
 	// 'document.extract' et la chaîne Rust→Go conclura. On rend le document
 	// tel quel (contenuTexte nil).
-	if uc.useRustWorker {
+	// SECT-RUST-WORKER-RESILIENCE-1 : chemin de repli OBLIGATOIRE pour
+	// document.extract — si le disjoncteur est ouvert ou que la sonde voit
+	// le worker en panne (jobs.CanDelegate), on tombe ci-dessous sur
+	// l'extraction Go d'origine (l'utilisateur n'attend pas un worker mort).
+	if uc.useRustWorker && jobs.CanDelegate(ctx) {
 		return doc, nil
 	}
 	if uc.storage == nil || doc.CheminStockage == "" {
