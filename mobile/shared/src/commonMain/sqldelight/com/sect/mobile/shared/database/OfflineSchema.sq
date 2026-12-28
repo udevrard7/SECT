@@ -1,9 +1,9 @@
-// SECT Mobile — SQLDelight Schema (Offline-First Cache)
-// Tables pour cache local, queue hors-ligne, préférences
+-- SECT Mobile — SQLDelight Schema (Offline-First Cache)
+-- Tables pour cache local, queue hors-ligne, préférences
 
-// ═══════════════════════════════════════════════════════════════
-// USER & AUTH CACHE
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- USER & AUTH CACHE
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE UserCache (
     id TEXT NOT NULL PRIMARY KEY,
@@ -22,27 +22,27 @@ CREATE TABLE UserCache (
     niveau TEXT,
     -- Sync metadata
     syncedAt INTEGER NOT NULL, -- epoch ms
-    isDirty INTEGER NOT NULL DEFAULT 0,
+    isDirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS UserCache_email_idx ON UserCache(email);
 CREATE INDEX IF NOT EXISTS UserCache_etablissementId_idx ON UserCache(etablissementId);
 
-// ═══════════════════════════════════════════════════════════════
-// AUTH TOKENS
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- AUTH TOKENS
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE AuthTokens (
     id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, -- singleton (id=1)
     accessToken TEXT NOT NULL,
     refreshToken TEXT NOT NULL,
     expiresAt INTEGER NOT NULL, -- epoch ms
-    updatedAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
 );
 
-// ═══════════════════════════════════════════════════════════════
-// EPREUVES CACHE
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- EPREUVES CACHE
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE EpreuveCache (
     id TEXT NOT NULL PRIMARY KEY,
@@ -78,7 +78,7 @@ CREATE TABLE EpreuveCache (
     totalPoints REAL,
     -- Sync metadata
     syncedAt INTEGER NOT NULL,
-    isDirty INTEGER NOT NULL DEFAULT 0,
+    isDirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS EpreuveCache_enseignantId_idx ON EpreuveCache(enseignantId);
@@ -86,9 +86,9 @@ CREATE INDEX IF NOT EXISTS EpreuveCache_filiereId_idx ON EpreuveCache(filiereId)
 CREATE INDEX IF NOT EXISTS EpreuveCache_statut_idx ON EpreuveCache(statut);
 CREATE INDEX IF NOT EXISTS EpreuveCache_dateDebut_idx ON EpreuveCache(dateDebut);
 
-// ═══════════════════════════════════════════════════════════════
-// SESSIONS PASSATION CACHE (avec auto-save local)
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- SESSIONS PASSATION CACHE (avec auto-save local)
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE SessionCache (
     id TEXT NOT NULL PRIMARY KEY,
@@ -107,16 +107,16 @@ CREATE TABLE SessionCache (
     isDirty INTEGER NOT NULL DEFAULT 1, -- toujours dirty au début
     -- Sync metadata
     syncedAt INTEGER,
-    serverVersion INTEGER,
+    serverVersion INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS SessionCache_epreuveId_idx ON SessionCache(epreuveId);
 CREATE INDEX IF NOT EXISTS SessionCache_etudiantId_idx ON SessionCache(etudiantId);
 CREATE INDEX IF NOT EXISTS SessionCache_isDirty_idx ON SessionCache(isDirty);
 
-// ═══════════════════════════════════════════════════════════════
-// MESSAGERIE CACHE
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- MESSAGERIE CACHE
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE ConversationCache (
     id TEXT NOT NULL PRIMARY KEY,
@@ -130,7 +130,7 @@ CREATE TABLE ConversationCache (
     updatedAt INTEGER NOT NULL,
     -- Sync metadata
     syncedAt INTEGER NOT NULL,
-    isDirty INTEGER NOT NULL DEFAULT 0,
+    isDirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS ConversationCache_type_idx ON ConversationCache(type);
@@ -150,15 +150,15 @@ CREATE TABLE MessageCache (
     createdAt INTEGER NOT NULL,
     -- Sync metadata
     syncedAt INTEGER NOT NULL,
-    isDirty INTEGER NOT NULL DEFAULT 0,
+    isDirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS MessageCache_conversationId_idx ON MessageCache(conversationId);
 CREATE INDEX IF NOT EXISTS MessageCache_createdAt_idx ON MessageCache(createdAt);
 
-// ═══════════════════════════════════════════════════════════════
-// EXAM PREP CACHE
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- EXAM PREP CACHE
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE ReviewItemCache (
     id TEXT NOT NULL PRIMARY KEY,
@@ -173,7 +173,7 @@ CREATE TABLE ReviewItemCache (
     lastReviewedAt INTEGER,
     -- Sync metadata
     syncedAt INTEGER NOT NULL,
-    isDirty INTEGER NOT NULL DEFAULT 0,
+    isDirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS ReviewItemCache_etudiantId_idx ON ReviewItemCache(etudiantId);
@@ -188,14 +188,14 @@ CREATE TABLE FlashcardCache (
     createdAt INTEGER NOT NULL,
     -- Sync metadata
     syncedAt INTEGER NOT NULL,
-    isDirty INTEGER NOT NULL DEFAULT 0,
+    isDirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS FlashcardCache_documentId_idx ON FlashcardCache(documentId);
 
-// ══════════════════════════════════════════════════════════════
-// OFFLINE QUEUE — Actions en attente de synchronisation
-// ═══════════════════════════════════════════════════════════════
+-- ══════════════════════════════════════════════════════════════
+-- OFFLINE QUEUE — Actions en attente de synchronisation
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE OfflineQueue (
     id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -212,25 +212,25 @@ CREATE TABLE OfflineQueue (
     createdAt INTEGER NOT NULL,
     lastAttemptAt INTEGER,
     status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING, PROCESSING, FAILED, COMPLETED
-    errorMessage TEXT,
+    errorMessage TEXT
 );
 
 CREATE INDEX IF NOT EXISTS OfflineQueue_status_idx ON OfflineQueue(status);
 CREATE INDEX IF NOT EXISTS OfflineQueue_priority_createdAt_idx ON OfflineQueue(priority DESC, createdAt ASC);
 
-// ═══════════════════════════════════════════════════════════════
-// PREFERENCES & SETTINGS
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- PREFERENCES & SETTINGS
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE UserPreferences (
-    key TEXT NOT NULL PRIMARY KEY,
-    value TEXT NOT NULL, -- JSON string
-    updatedAt INTEGER NOT NULL,
+    "key" TEXT NOT NULL PRIMARY KEY,
+    "value" TEXT NOT NULL, -- JSON string
+    updatedAt INTEGER NOT NULL
 );
 
-// ═══════════════════════════════════════════════════════════════
-// PUSH SUBSCRIPTIONS
-// ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- PUSH SUBSCRIPTIONS
+-- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE PushSubscription (
     id TEXT NOT NULL PRIMARY KEY, -- endpoint hash
@@ -240,7 +240,7 @@ CREATE TABLE PushSubscription (
     userId TEXT NOT NULL,
     userAgent TEXT,
     createdAt INTEGER NOT NULL,
-    expiresAt INTEGER,
+    expiresAt INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS PushSubscription_userId_idx ON PushSubscription(userId);
