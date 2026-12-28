@@ -61,7 +61,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/udevrard7/sect/backend/internal/db"
 )
@@ -70,7 +69,7 @@ import (
 // côté worker Rust ; payloadJSON est le contrat JSONB du type (déjà
 // sérialisé par un constructeur TYPÉ ci-dessous, qui pose toujours
 // "version" — cf. ContractVersion).
-func Enqueue(ctx context.Context, pool *pgxpool.Pool, jobType, payloadJSON string) error {
+func Enqueue(ctx context.Context, pool db.TxBeginner, jobType, payloadJSON string) error {
 	return db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
                         INSERT INTO "jobs" ("id", "type", "payload")
@@ -184,7 +183,7 @@ func correctionGradePayloadJSON(reponseID, sessionID, questionID, enseignantID s
 // failed) créé il y a moins de 24 h — le tick de 5 min du worker Go ne
 // peut donc pas empiler N jobs identiques pendant que Rust traite.
 // Retourne true si le job a été inséré, false si dédoublonné.
-func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID, etablissementID string, seuil float64) (bool, error) {
+func EnqueueSimilarityEpreuve(ctx context.Context, pool db.TxBeginner, epreuveID, etablissementID string, seuil float64) (bool, error) {
 	// Disjoncteur de délégation (breaker.go) : sonde de file AVANT l'INSERT ;
 	// ErrCircuitOpen / ErrWorkerStalled = worker indisponible (IsUnavailable).
 	payload, err := similarityEpreuvePayloadJSON(epreuveID, etablissementID, seuil)
@@ -238,7 +237,7 @@ func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID
 // QUE si un job est réellement en attente/en cours (pending/processing) —
 // un job 'failed' (ex URL présignée expirée) ne doit JAMAIS bloquer le
 // retry utilisateur pendant 24 h.
-func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID, url, filename string, force bool) (bool, error) {
+func EnqueueDocumentExtract(ctx context.Context, pool db.TxBeginner, documentID, url, filename string, force bool) (bool, error) {
 	payload, err := documentExtractPayloadJSON(documentID, url, filename, force)
 	if err != nil {
 		return false, err
@@ -284,7 +283,7 @@ func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID,
 // Pas de dédoublonnage : le handler ne sélectionne que les réponses avec
 // noteIA IS NULL (re-quérir ne re-corrige pas les déjà-corrigées) — même
 // sémantique que l'ancien push canal.
-func EnqueueCorrection(ctx context.Context, pool *pgxpool.Pool, reponseID, sessionID, questionID, enseignantID string) error {
+func EnqueueCorrection(ctx context.Context, pool db.TxBeginner, reponseID, sessionID, questionID, enseignantID string) error {
 	payload, err := correctionGradePayloadJSON(reponseID, sessionID, questionID, enseignantID)
 	if err != nil {
 		return err
@@ -334,7 +333,7 @@ type JobRecord struct {
 // LookupJob lit le statut confirmé d'un job par son identifiant (claims
 // system — la policy jobs_all_system est system-only). ErrJobNotFound si
 // l'identifiant est inconnu.
-func LookupJob(ctx context.Context, pool *pgxpool.Pool, jobID string) (JobRecord, error) {
+func LookupJob(ctx context.Context, pool db.TxBeginner, jobID string) (JobRecord, error) {
 	var rec JobRecord
 	err := db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
@@ -366,7 +365,7 @@ func LookupJob(ctx context.Context, pool *pgxpool.Pool, jobID string) (JobRecord
 // Le worker Rust finalise ses propres jobs (db.rs complete_job / fail_job)
 // ; cette fonction est le chemin des consommateurs Go et des replis qui
 // concluent un job en base.
-func ConfirmOutcome(ctx context.Context, pool *pgxpool.Pool, jobID string, status JobStatus, lastError string) (bool, error) {
+func ConfirmOutcome(ctx context.Context, pool db.TxBeginner, jobID string, status JobStatus, lastError string) (bool, error) {
 	if !status.Terminal() {
 		return false, fmt.Errorf("jobs: ConfirmOutcome exige un statut terminal (done/failed), reçu %q", status)
 	}
@@ -395,7 +394,7 @@ func ConfirmOutcome(ctx context.Context, pool *pgxpool.Pool, jobID string, statu
 // épuisement du contexte (l'appelant borne l'attente — jamais d'attente
 // infinie). La lecture est idempotente : un statut terminal lu plusieurs
 // fois retourne le même enregistrement, sans double comptage.
-func AwaitOutcome(ctx context.Context, pool *pgxpool.Pool, jobID string, poll time.Duration) (JobRecord, error) {
+func AwaitOutcome(ctx context.Context, pool db.TxBeginner, jobID string, poll time.Duration) (JobRecord, error) {
 	if poll <= 0 {
 		poll = time.Second
 	}

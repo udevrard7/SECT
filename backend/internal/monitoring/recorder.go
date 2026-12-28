@@ -277,6 +277,46 @@ func (r *Recorder) writeEvents(events []Event) error {
 	return tx.Commit(ctx)
 }
 
+// ResolveSource — marque RESOLU (resoluLe = now, resoluPar donné) tous
+// les événements ACTIF d'une même « source ». Résolution AUTOMATIQUE d'un
+// signal de fond revenu à la normale (SECT-RUST-WORKER-RESILIENCE-1 :
+// disjoncteur de délégation refermé) : l'événement reste dans l'historique
+// avec sa durée, mais ne pèse plus sur warnings_actifs/errors_actifs.
+// Synchrone et best-effort — l'appelant le fait hors de tout verrou, dans
+// une goroutine. Claims système (policy modify_admin accepte le rôle
+// ADMIN). Nil-safe.
+func (r *Recorder) ResolveSource(source, resoluPar string) error {
+	if r == nil || r.pool == nil {
+		return fmt.Errorf("db pool not initialized")
+	}
+	if source == "" {
+		return fmt.Errorf("source vide")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.claims.user_id', 'system-worker', true), set_config('app.claims.role', 'ADMIN', true)"); err != nil {
+		return fmt.Errorf("set claims: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `
+                UPDATE "MonitoringEvent"
+                SET "statut" = 'RESOLU', "resoluLe" = CURRENT_TIMESTAMP,
+                    "resoluPar" = $2, "updatedAt" = CURRENT_TIMESTAMP
+                WHERE "source" = $1 AND "statut" = 'ACTIF'
+        `, source, resoluPar)
+	if err != nil {
+		return fmt.Errorf("resolve monitoring events (source %s): %w", source, err)
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		r.logger.Info("monitoring : événements résolus automatiquement", "source", source, "count", n, "par", resoluPar)
+	}
+	return tx.Commit(ctx)
+}
+
 // Shutdown arrête proprement le recorder (flush la queue).
 func (r *Recorder) Shutdown() {
 	if r == nil {

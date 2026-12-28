@@ -61,20 +61,6 @@ func main() {
 	defer pool.Close()
 	logger.Info("connected to Neon Postgres")
 
-	// SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de la délégation au worker
-	// Rust (internal/jobs/breaker.go) — posé une fois : les enfilements Rust
-	// (similarity.epreuve, document.extract) sondent la file avant d'écrire
-	// et basculent seuls sur les chemins de repli quand le worker ne vidange
-	// plus. Aucun effet tant que USE_RUST_WORKER=false (aucune délégation).
-	jobs.ConfigureDelegation(pool, jobs.DelegationOptions{
-		ConsecutiveFailures: cfg.RustBreakerConsecutiveFailures,
-		WindowFailPct:       cfg.RustBreakerWindowFailPct,
-		Window:              cfg.RustBreakerWindow,
-		OpenTimeout:         cfg.RustBreakerOpenTimeout,
-		StallAfter:          cfg.RustWorkerStall,
-		ProbeTTL:            cfg.RustProbeTTL,
-	})
-
 	// 2a. ADR-0013 §6 Phase 3 (SECT-REPLICA-3) — feature flag lectures
 	// analytiques locales : le pool réplique n'est construit QUE si
 	// REPLICA_DATABASE_URL est posé (vide = flag OFF, tout sur Neon).
@@ -107,6 +93,22 @@ func main() {
 	monSampler := monitoring.NewRequestSampler(pool, logger)
 	defer monSampler.Shutdown()
 	logger.Info("monitoring recorder + health checker + request sampler initialized")
+
+	// SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de la délégation au worker
+	// Rust (internal/jobs/breaker.go) — posé une fois, APRÈS le Recorder de
+	// monitoring (chaque ouverture dépose un événement WARNING, résolu
+	// automatiquement à la fermeture). Les enfilements Rust
+	// (similarity.epreuve, document.extract) sondent la file avant d'écrire et
+	// basculent seuls sur les chemins de repli quand le worker ne vidange plus.
+	// Aucun effet tant que USE_RUST_WORKER=false (aucune délégation).
+	jobs.ConfigureDelegation(pool, jobs.DelegationOptions{
+		ConsecutiveFailures: cfg.RustBreakerConsecutiveFailures,
+		WindowFailPct:       cfg.RustBreakerWindowFailPct,
+		Window:              cfg.RustBreakerWindow,
+		OpenTimeout:         cfg.RustBreakerOpenTimeout,
+		StallAfter:          cfg.RustWorkerStall,
+		ProbeTTL:            cfg.RustProbeTTL,
+	}, monRecorder)
 
 	// ADR-0011 §4 — registre de workers : visibilité des 13 workers dans
 	// l'onglet « Système » de /monitoring (runs/erreurs/dernier run/durée).

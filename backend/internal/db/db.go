@@ -255,6 +255,15 @@ func pgEscape(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
+// TxBeginner — le plus petit dénominateur de *pgxpool.Pool requis par WithTx
+// et WithSystemTx (ouvrir une transaction). *pgxpool.Pool le satisfait : les
+// ~480 appelants sont inchangés. Un mock (pgxmock) le satisfait aussi —
+// SECT-RUST-WORKER-RESILIENCE-1 : les chemins SQL de internal/jobs sont
+// ainsi testés sans base réelle.
+type TxBeginner interface {
+	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+}
+
 // WithTx exécute une fonction dans une transaction avec les claims RLS posés.
 // Gère automatiquement commit (si la fonction retourne nil) et rollback (si erreur).
 //
@@ -264,7 +273,7 @@ func pgEscape(s string) string {
 //	    // queries ici, claims déjà posés
 //	    return nil
 //	})
-func WithTx(ctx context.Context, pool *pgxpool.Pool, claims SessionClaims, fn func(pgx.Tx) error) error {
+func WithTx(ctx context.Context, pool TxBeginner, claims SessionClaims, fn func(pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -294,6 +303,6 @@ func WithTx(ctx context.Context, pool *pgxpool.Pool, claims SessionClaims, fn fu
 // policies (deny-by-default). Les fonctions SECURITY DEFINER (auth, paiements
 // B2C/B2B, invitations…) restent utilisables hors transaction : elles
 // s'exécutent en tant que neondb_owner (BYPASSRLS).
-func WithSystemTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
+func WithSystemTx(ctx context.Context, pool TxBeginner, fn func(pgx.Tx) error) error {
 	return WithTx(ctx, pool, SystemClaims(), fn)
 }

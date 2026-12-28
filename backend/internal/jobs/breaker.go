@@ -117,18 +117,47 @@ const (
 	DelegationHalfOpen DelegationState = "half-open"
 )
 
-// DelegationSnapshot — état du disjoncteur pour /monitoring.
+// DelegationSnapshot — état du disjoncteur pour /monitoring (sérialisé
+// tel quel dans /overview : "rustDelegation") : état, comptes depuis la
+// dernière fermeture (ou le démarrage) et seuils EFFECTIVEMENT appliqués —
+// l'exploitant voit en un regard la décision de production sans relire
+// sect.env.
 type DelegationSnapshot struct {
-	State               DelegationState
-	Requests            uint32 // depuis la dernière fermeture (ou le démarrage)
-	Successes           uint32
-	Failures            uint32
-	ConsecutiveFailures uint32
+	State               DelegationState `json:"state"`
+	Requests            uint32          `json:"requests"`
+	Successes           uint32          `json:"successes"`
+	Failures            uint32          `json:"failures"`
+	ConsecutiveFailures uint32          `json:"consecutiveFailures"`
+
+	ConsecutiveFailuresToOpen uint32  `json:"consecutiveFailuresToOpen"`
+	WindowFailPct             float64 `json:"windowFailPct"`
+	Window                    string  `json:"window"`
+	OpenTimeout               string  `json:"openTimeout"`
+	StallAfter                string  `json:"stallAfter"`
+	ProbeTTL                  string  `json:"probeTTL"`
+}
+
+// DelegationSource — « source » des MonitoringEvent du disjoncteur (vue
+// Événements de /monitoring ; résolue automatiquement à la fermeture).
+const DelegationSource = "rust-delegation"
+
+// StateObserver — reçoit les transitions du disjoncteur : WARNING à
+// l'ouverture (l'exploitant voit la panne dans l'historique des événements,
+// avec son horodatage), INFO à la fermeture, puis résolution AUTOMATIQUE des
+// événements ACTIF de la même source (un signal revenu à la normale ne doit
+// pas rester « actif » à vie dans warnings_actifs). Branché sur
+// monitoring.Recorder dans main.go — jobs ne dépend pas de monitoring
+// (cycle d'imports). Nil = logs seuls.
+type StateObserver interface {
+	RecordWarning(eventType, message, source string)
+	RecordInfo(eventType, message, source string)
+	ResolveSource(source, resoluPar string) error
 }
 
 // Delegation — le disjoncteur autour des appels qui délèguent au worker Rust.
 type Delegation struct {
 	cb       *gobreaker.CircuitBreaker
+	obs      StateObserver
 	opts     DelegationOptions
 	probe    func(ctx context.Context) error // nil = pas de sonde (tests, dev sans base)
 	probeMu  sync.Mutex                      // single-flight + cache du résultat de sonde
@@ -171,6 +200,12 @@ func NewDelegation(opts DelegationOptions, probe func(ctx context.Context) error
 	return d
 }
 
+// WithObserver — pose l'observateur des transitions (nil-safe).
+func (d *Delegation) WithObserver(o StateObserver) *Delegation {
+	d.obs = o
+	return d
+}
+
 // readyToTrip — déclenche l'ouverture : N échecs consécutifs OU plus de
 // P % d'échecs sur la fenêtre courte (à partir de N requêtes dans la
 // fenêtre — pas de déclenchement sur 1 ou 2 appels).
@@ -204,20 +239,40 @@ func (d *Delegation) readyToTrip(counts gobreaker.Counts) bool {
 // nerveux) — ni configurable : le seuil « de départ » est le même 5.
 const windowMinRequests = 5
 
-// onStateChange — journalisation + visibilité (aucune métrique écrite ici :
-// l'état se LIT dans monitoring via DelegationSnapshot).
+// onStateChange — journalisation + événements de monitoring. Appelé sous
+// le verrou gobreaker : AUCUNE requête SQL ici — l'ouverture ne fait que
+// déposer dans la file async du Recorder, la résolution part dans une
+// goroutine. Aucune métrique écrite : l'état se LIT dans monitoring
+// (DelegationSnapshot, rust_breaker_open).
 func (d *Delegation) onStateChange(name string, from, to gobreaker.State) {
 	switch to {
 	case gobreaker.StateOpen:
 		slog.Warn("SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de délégation OUVERT — Go sur ses chemins de repli",
 			"breaker", name, "from", from.String(), "stallAfter", d.opts.StallAfter.String(),
 			"openTimeout", d.opts.OpenTimeout.String())
+		if o := d.obs; o != nil {
+			o.RecordWarning("SYSTEM",
+				fmt.Sprintf("Disjoncteur de délégation au worker Rust OUVERT — Go bascule sur ses chemins de repli (extraction de texte en Go synchrone ; similarité post-exam : la file attend le retour du worker). Sonde semi-ouverte dans %s.", d.opts.OpenTimeout),
+				DelegationSource)
+		}
 	case gobreaker.StateHalfOpen:
 		slog.Info("SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur SEMI-OUVERT — la prochaine délégation sonde le worker",
 			"breaker", name)
 	case gobreaker.StateClosed:
 		slog.Info("SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur refermé — délégation au worker Rust rétablie",
 			"breaker", name, "from", from.String())
+		// Refermé APRÈS une ouverture : l'événement « ouvert » devient RESOLU
+		// (durée de panne lisible dans l'historique des événements).
+		if o := d.obs; o != nil && from != gobreaker.StateClosed {
+			o.RecordInfo("SYSTEM",
+				"Disjoncteur de délégation au worker Rust refermé — délégation rétablie, replis Go abandonnés",
+				DelegationSource)
+			go func() {
+				if err := o.ResolveSource(DelegationSource, "systeme:disjoncteur-rust"); err != nil {
+					slog.Error("SECT-RUST-WORKER-RESILIENCE-1 : résolution des événements du disjoncteur échouée", "error", err)
+				}
+			}()
+		}
 	}
 }
 
@@ -304,13 +359,20 @@ func (d *Delegation) Snapshot() DelegationSnapshot {
 		Successes:           counts.TotalSuccesses,
 		Failures:            counts.TotalFailures,
 		ConsecutiveFailures: counts.ConsecutiveFailures,
+
+		ConsecutiveFailuresToOpen: d.opts.ConsecutiveFailures,
+		WindowFailPct:             d.opts.WindowFailPct,
+		Window:                    d.opts.Window.String(),
+		OpenTimeout:               d.opts.OpenTimeout.String(),
+		StallAfter:                d.opts.StallAfter.String(),
+		ProbeTTL:                  d.opts.ProbeTTL.String(),
 	}
 }
 
 // CountStalled — nombre de jobs Rust « en attente anormale » : pending dont
 // runAfter est passé de plus de stall, ou processing démarré depuis plus
 // de stall (claims system — la policy jobs_all_system est system-only).
-func CountStalled(ctx context.Context, pool *pgxpool.Pool, stall time.Duration) (int, error) {
+func CountStalled(ctx context.Context, pool db.TxBeginner, stall time.Duration) (int, error) {
 	var n int
 	err := db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
@@ -334,6 +396,12 @@ func StallProbe(pool *pgxpool.Pool, stall time.Duration) func(ctx context.Contex
 	if pool == nil {
 		return nil
 	}
+	return stallProbe(pool, stall)
+}
+
+// stallProbe — la sonde sur toute source de transactions (le pool réel ou
+// un mock de test).
+func stallProbe(pool db.TxBeginner, stall time.Duration) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		n, err := CountStalled(ctx, pool, stall)
 		if err != nil {
@@ -351,10 +419,19 @@ func StallProbe(pool *pgxpool.Pool, stall time.Duration) func(ctx context.Contex
 var defaultDelegation atomic.Pointer[Delegation]
 
 // ConfigureDelegation — pose le disjoncteur du process (pool + seuils de
-// config). À appeler une fois au démarrage.
-func ConfigureDelegation(pool *pgxpool.Pool, opts DelegationOptions) {
+// config, observateur nil-safe). À appeler une fois au démarrage. Les
+// seuils EFFECTIFS sont journalisés à cette occasion : les defaults
+// prennent le relais des variables absentes, l'exploitant lit la décision
+// de production réelle dans le journal du service sans relire sect.env.
+func ConfigureDelegation(pool *pgxpool.Pool, opts DelegationOptions, observer StateObserver) {
 	opts = opts.withDefaults()
-	defaultDelegation.Store(NewDelegation(opts, StallProbe(pool, opts.StallAfter)))
+	slog.Info("SECT-RUST-WORKER-RESILIENCE-1 : disjoncteur de délégation au worker Rust configuré",
+		"echecsConsecutifs", opts.ConsecutiveFailures,
+		"fenetreRatio", fmt.Sprintf("%s / > %.0f %% à partir de %d requêtes", opts.Window, opts.WindowFailPct, windowMinRequests),
+		"ouvertVersSemiOuvert", opts.OpenTimeout.String(),
+		"stalenessSonde", opts.StallAfter.String(),
+		"cacheSonde", opts.ProbeTTL.String())
+	defaultDelegation.Store(NewDelegation(opts, StallProbe(pool, opts.StallAfter)).WithObserver(observer))
 }
 
 // delegation — disjoncteur du process ; nil tant que non configuré (tests,
