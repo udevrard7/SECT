@@ -16,6 +16,7 @@ import (
 	"github.com/udevrard7/sect/backend/internal/ai"
 	"github.com/udevrard7/sect/backend/internal/db"
 	"github.com/udevrard7/sect/backend/internal/domain"
+	"github.com/udevrard7/sect/backend/internal/jobs"
 )
 
 // DOC-ANALYZER-1 : Worker d'analyse automatique des documents.
@@ -692,12 +693,9 @@ func (w *DocumentAnalyzerWorker) claimAnalysisJob(ctx context.Context) (*analysi
 // finalizeAnalysisJob — 'done' + horodatage (les échecs métier sont portés
 // par le document — cf. en-tête).
 func (w *DocumentAnalyzerWorker) finalizeAnalysisJob(ctx context.Context, jobID string) error {
-	return db.WithSystemTx(ctx, w.dbPool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			UPDATE "jobs" SET "status" = 'done', "finishedAt" = CURRENT_TIMESTAMP,
-				"lastError" = NULL, "updatedAt" = CURRENT_TIMESTAMP
-			WHERE "id" = $1
-		`, jobID)
-		return err
-	})
+	// SECT-RUST-WORKER-RESILIENCE-1 (tâche 2) : le 'done' est CONFIRMÉ en base
+	// via jobs.ConfirmOutcome — même écriture qu'avant, mais idempotente : un
+	// job déjà terminal n'est pas réécrit (statut reçu deux fois = ignoré).
+	_, err := jobs.ConfirmOutcome(ctx, w.dbPool, jobID, jobs.JobDone, "")
+	return err
 }

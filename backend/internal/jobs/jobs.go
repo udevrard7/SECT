@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -239,4 +240,130 @@ func EnqueueCorrection(ctx context.Context, pool *pgxpool.Pool, reponseID, sessi
 		return err
 	}
 	return Enqueue(ctx, pool, "correction.grade", payload)
+}
+
+// ─── Statut confirmé en base (SECT-RUST-WORKER-RESILIENCE-1, tâche 2) ───
+//
+// Le traitement d'un job par le worker Rust est ASYNCHRONE : un INSERT
+// réussi ne prouve rien sur l'exécution. Go ne considère donc une tâche
+// déléguée TERMINÉE qu'après lecture du statut final en base (LookupJob /
+// AwaitOutcome), et n'écrit JAMAIS un statut terminal deux fois
+// (ConfirmOutcome — idempotent, sans double comptage).
+
+// JobStatus — valeur de la colonne "status" (migration 000144).
+type JobStatus string
+
+const (
+	JobPending    JobStatus = "pending"
+	JobProcessing JobStatus = "processing"
+	JobDone       JobStatus = "done"
+	JobFailed     JobStatus = "failed"
+)
+
+// Terminal — 'done' et 'failed' sont les seuls états finaux : plus aucun
+// consommateur ne reprendra le job.
+func (s JobStatus) Terminal() bool { return s == JobDone || s == JobFailed }
+
+// ErrJobNotFound — identifiant inconnu de la table "jobs" (purgé ou
+// jamais inséré).
+var ErrJobNotFound = errors.New("jobs: identifiant de job introuvable")
+
+// JobRecord — état confirmé d'un job, lu en base.
+type JobRecord struct {
+	ID          string
+	Type        string
+	Status      JobStatus
+	Attempts    int
+	MaxAttempts int
+	LastError   *string
+	CreatedAt   time.Time
+	StartedAt   *time.Time
+	FinishedAt  *time.Time
+}
+
+// LookupJob lit le statut confirmé d'un job par son identifiant (claims
+// system — la policy jobs_all_system est system-only). ErrJobNotFound si
+// l'identifiant est inconnu.
+func LookupJob(ctx context.Context, pool *pgxpool.Pool, jobID string) (JobRecord, error) {
+	var rec JobRecord
+	err := db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
+                        SELECT "id", "type", "status", "attempts", "maxAttempts", "lastError",
+                               "createdAt", "startedAt", "finishedAt"
+                        FROM "jobs"
+                        WHERE "id" = $1
+                `, jobID)
+		if err := row.Scan(&rec.ID, &rec.Type, &rec.Status, &rec.Attempts, &rec.MaxAttempts,
+			&rec.LastError, &rec.CreatedAt, &rec.StartedAt, &rec.FinishedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrJobNotFound
+			}
+			return fmt.Errorf("lookup job %s: %w", jobID, err)
+		}
+		return nil
+	})
+	return rec, err
+}
+
+// ConfirmOutcome — écrit un statut TERMINAL ('done' / 'failed') UNE SEULE
+// fois : le UPDATE ne s'applique que si le job n'est pas déjà terminal.
+// Retourne (false, nil) quand le statut était déjà confirmé : un statut
+// reçu deux fois est IGNORÉ — pas de second finishedAt, pas de seconde
+// écriture de lastError, pas de double comptage.
+//
+// lastError vide → NULL (un 'done' efface la dernière erreur, parité avec
+// complete_job côté Rust) ; pour 'failed' c'est le diagnostic conservé.
+// Le worker Rust finalise ses propres jobs (db.rs complete_job / fail_job)
+// ; cette fonction est le chemin des consommateurs Go et des replis qui
+// concluent un job en base.
+func ConfirmOutcome(ctx context.Context, pool *pgxpool.Pool, jobID string, status JobStatus, lastError string) (bool, error) {
+	if !status.Terminal() {
+		return false, fmt.Errorf("jobs: ConfirmOutcome exige un statut terminal (done/failed), reçu %q", status)
+	}
+	applied := false
+	err := db.WithSystemTx(ctx, pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+                        UPDATE "jobs"
+                        SET "status" = $2,
+                            "finishedAt" = CURRENT_TIMESTAMP,
+                            "lastError" = NULLIF($3, ''),
+                            "updatedAt" = CURRENT_TIMESTAMP
+                        WHERE "id" = $1
+                          AND "status" NOT IN ('done', 'failed')
+                `, jobID, string(status), lastError)
+		if err != nil {
+			return fmt.Errorf("confirm outcome job %s: %w", jobID, err)
+		}
+		applied = tag.RowsAffected() == 1
+		return nil
+	})
+	return applied, err
+}
+
+// AwaitOutcome — ne considère la tâche terminée qu'après confirmation en
+// base : sonde le job jusqu'à statut terminal, ou rend la main sur
+// épuisement du contexte (l'appelant borne l'attente — jamais d'attente
+// infinie). La lecture est idempotente : un statut terminal lu plusieurs
+// fois retourne le même enregistrement, sans double comptage.
+func AwaitOutcome(ctx context.Context, pool *pgxpool.Pool, jobID string, poll time.Duration) (JobRecord, error) {
+	if poll <= 0 {
+		poll = time.Second
+	}
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		rec, err := LookupJob(ctx, pool, jobID)
+		if err != nil {
+			return JobRecord{}, err
+		}
+		if rec.Status.Terminal() {
+			return rec, nil
+		}
+		select {
+		case <-ctx.Done():
+			return rec, fmt.Errorf("jobs: job %s non confirmé terminal avant l'échéance (dernier statut %q): %w",
+				jobID, rec.Status, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
