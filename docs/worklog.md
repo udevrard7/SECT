@@ -10080,3 +10080,18 @@ avec assembleDebug + tests AVANT commit)
   Kotlin en daemon, sans stratégie in-process) — 8 min, 2 CPU/4 Go.
 - DELETE /api/users/me vérifié VIVANT en prod (401 sans jeton) dès le premier
   déploiement (df4e36f2).
+
+## SECT-MOBILE-PARITY — Vérifications finales (28 décembre 2026, clôture)
+
+- **CI 100 % VERTE sur le push rc3 (ccecac6d, run 52268367256)** : Vérifier
+  Shared KMP ✓, Build Android APK ✓, **Build iOS App ✓** (macos-15 — le
+  code commonMain de la parité compile en Kotlin/Native), Deploy Appetize ✓,
+  Summary ✓. Backend CI ✓, Frontend CI ✓, Deploy OCI ✓. (Le run mobile de
+  df4e36f2 avait un job iOS « cancelled » — file macOS — re-lancé.)
+- **Tests** : 50 Kotlin (dont 12 nouveaux : paiement Wave, upload R2,
+  self-delete) + 5 Go (self-delete) — tous verts avant chaque commit.
+- **⚠️ Reste opérateur (inchangé)** : le Vercel de sect.ftci.fr n'est PAS à
+  jour (redirige /download et /privacy vers /login) — déployer le frontend
+  (action opérateur hors sandbox, déjà tracée) ; tester rc3 sur un vrai
+  téléphone Android ; B9 consentement analytics avant l'ère des Stores ;
+  P2 offline-first = la ligne de l'archive, pas son code.
