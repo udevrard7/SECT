@@ -10061,3 +10061,22 @@ avec assembleDebug + tests AVANT commit)
 3. P2 offline-first (SQLDelight + file de synchronisation) — la ligne de l'archive,
    pas son code.
 4. B9 consentement analytics avant l'ère des Stores ; B2/B3 inchangés (voie directe).
+
+## SECT-MOBILE-PARITY — Livraison rc3 (distribution directe) (28 décembre 2026, fin)
+
+- **Pré-release GitHub `mobile-v1.0.0-rc3`** (tag `mobile-v*` : ne déclenche NI
+  mobile-release.yml NI mobile-deploy.yml — seuls les tags `v*` le font) :
+  `SECT-android-1.0.0-rc3-release.apk` (14,4 Mo, versionCode 4, signé
+  `CN=SECT Mobile, O=SECT, C=CI` — SHA-256 fddd228a…) + **keystore régénéré
+  attaché en asset privé** (`sect-mobile-upload.jks` + `keystore.properties.txt`)
+  pour survivre aux resets du sandbox (l'ancienne clé rc1/rc2 est PERDUE →
+  rc2 → rc3 = désinstaller/réinstaller, documenté dans les notes de release).
+- **Endpoint prod vérifié** : GET /api/app/android → versionCode 4 / 1.0.0-rc3 /
+  apkUrl rc3 (déploiement OCI automatique du commit ccecac6d, vérifié). APK
+  téléchargeable en anonyme (200, octets identiques au build). Update-check
+  in-app proposera rc3 aux utilisateurs rc2.
+- **Build release local** : R8 OOM à 1,7 GiB de heap → la release a été construite
+  avec `-Dorg.gradle.jvmargs="-Xmx2400M -XX:MaxMetaspaceSize=512m"` (compilateur
+  Kotlin en daemon, sans stratégie in-process) — 8 min, 2 CPU/4 Go.
+- DELETE /api/users/me vérifié VIVANT en prod (401 sans jeton) dès le premier
+  déploiement (df4e36f2).
