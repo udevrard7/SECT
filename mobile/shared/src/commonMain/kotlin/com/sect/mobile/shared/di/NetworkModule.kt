@@ -29,4 +29,6 @@ val networkModule = module {
     single<ExamPrepApi> { ExamPrepApi(get()) }
     // SECT-MOBILE-RESTORE-2 : version de l'app (distribution directe, update-check)
     single<AppApi> { AppApi(get()) }
+    // SECT-MOBILE-PARITY-P0 : paiement Wave (GeniusPay) — routes publiques
+    single<PaiementApi> { PaiementApi(get()) }
 }

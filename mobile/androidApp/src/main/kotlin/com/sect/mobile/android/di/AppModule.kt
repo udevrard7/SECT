@@ -99,6 +99,8 @@ val appModule = module {
 
     // ── Android ViewModels (depend on SECTRepositoryInterface, not SECTRepository) ──
     viewModel { AuthViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>(), get<AppApi>()) } // SECT-MOBILE-RESTORE-2 : + update-check (distribution directe)
+    // SECT-MOBILE-PARITY-P0 : paiement Wave (402 PAYMENT_REQUIRED au login)
+    viewModel { PaiementViewModel(get<com.sect.mobile.shared.network.api.PaiementApi>()) }
     viewModel { DashboardViewModel(get<SECTRepositoryInterface>()) }
     viewModel { EpreuveViewModel(get<SECTRepositoryInterface>()) }
     viewModel { PassationViewModel(get<SECTRepositoryInterface>(), get<PushSubscriptionManager>()) }

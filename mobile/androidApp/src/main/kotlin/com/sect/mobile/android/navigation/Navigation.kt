@@ -41,6 +41,7 @@ import com.sect.mobile.android.ui.screens.examprep.ExamPrepProgressScreen
 import com.sect.mobile.android.ui.screens.examprep.ExamPrepQaScreen
 import com.sect.mobile.android.ui.screens.examprep.ExamPrepReaderScreen
 import com.sect.mobile.android.ui.screens.examprep.ExamPrepReviewScreen
+import com.sect.mobile.android.ui.screens.paiement.PaiementScreen
 import com.sect.mobile.android.ui.screens.resultats.ResultatDetailScreen
 import com.sect.mobile.android.ui.screens.resultats.ResultatsScreen
 import com.sect.mobile.android.ui.screens.travail.TravailScreen
@@ -111,6 +112,8 @@ object Routes {
     const val SPLASH = "splash"
     const val LOGIN = "login"
     const val WEB_REDIRECT = "web_redirect"
+    // SECT-MOBILE-PARITY-P0 : écran de paiement Wave (402 PAYMENT_REQUIRED au login)
+    const val PAYMENT = "paiement/{abonnementId}/{reason}"
 
     // Bottom Navigation (commun) — SECT-MOBILE-NAV-PHASE-A : 4 onglets par rôle
     const val DASHBOARD = "dashboard"
@@ -278,7 +281,33 @@ fun SECTNavigation(
                         navController.navigate(Routes.DASHBOARD) {
                             popUpTo(Routes.SPLASH) { inclusive = true }
                         }
+                    },
+                    // SECT-MOBILE-PARITY-P0 : 402 PAYMENT_REQUIRED → écran de paiement
+                    onNavigateToPayment = { abonnementId, reason ->
+                        navController.navigate("paiement/$abonnementId/$reason")
                     }
+                )
+            }
+
+            // ── Paiement Wave (SECT-MOBILE-PARITY-P0) ──
+            // Atteint depuis le login quand un abonnement EN_ATTENTE_PAIEMENT
+            // (pending) ou EXPIRE (expired) bloque la connexion.
+            composable(Routes.PAYMENT) { backStackEntry ->
+                val paiementVM: PaiementViewModel = koinViewModel()
+                val abonnementId = backStackEntry.arguments?.getString("abonnementId") ?: ""
+                val reason = backStackEntry.arguments?.getString("reason") ?: "pending"
+                PaiementScreen(
+                    viewModel = paiementVM,
+                    abonnementId = abonnementId,
+                    reason = reason,
+                    onBackToLogin = {
+                        // Nouveau sommet de pile → NOUVELLE destination LOGIN (donc un
+                        // AuthViewModel neuf, état frais) : évite la boucle avec
+                        // l'état collant PaymentRequired de l'instance du login.
+                        navController.navigate(Routes.LOGIN) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    },
                 )
             }
 

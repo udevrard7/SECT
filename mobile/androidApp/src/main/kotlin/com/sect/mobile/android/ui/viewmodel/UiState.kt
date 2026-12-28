@@ -25,4 +25,10 @@ sealed interface AuthState {
     data class Authenticated(val userId: String, val role: String, val userName: String) : AuthState
     data class RedirectToWeb(val userName: String, val role: String) : AuthState
     data class Error(val message: String) : AuthState
+    /**
+     * SECT-MOBILE-PARITY-P0 : login refusé avec 402 PAYMENT_REQUIRED —
+     * un abonnement EN_ATTENTE_PAIEMENT (pending) ou EXPIRE (expired) bloque
+     * la connexion. L'UI redirige vers l'écran de paiement Wave avec ces infos.
+     */
+    data class PaymentRequired(val abonnementId: String, val reason: String) : AuthState
 }

@@ -6,6 +6,7 @@ package com.sect.mobile.android.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sect.mobile.shared.domain.model.AuthSession
+import com.sect.mobile.shared.domain.model.PaymentRequiredException
 import com.sect.mobile.shared.domain.model.User
 import com.sect.mobile.shared.domain.repository.SECTRepositoryInterface
 import com.sect.mobile.shared.network.api.AndroidAppVersionDto
@@ -92,6 +93,11 @@ class AuthViewModel(
 
     /**
      * Login avec email/matricule + mot de passe.
+     *
+     * SECT-MOBILE-PARITY-P0 : un 402 PAYMENT_REQUIRED (abonnement en attente
+     * de paiement ou expiré) n'est PAS une erreur d'identifiants — on bascule
+     * vers l'état PaymentRequired pour que la navigation ouvre l'écran de
+     * paiement Wave au lieu d'afficher un message générique.
      */
     fun login(identifier: String, password: String) {
         viewModelScope.launch {
@@ -101,18 +107,34 @@ class AuthViewModel(
                 val session = repository.login(identifier, password)
                 _currentUser.value = session.user
                 handleAuthSuccess(session.user)
+            } catch (e: PaymentRequiredException) {
+                _authState.value = AuthState.PaymentRequired(
+                    abonnementId = e.abonnementId,
+                    reason = e.reason,
+                )
             } catch (e: Exception) {
                 val message = when {
                     e.message?.contains("401") == true -> "Identifiants incorrects"
                     e.message?.contains("423") == true -> "Compte temporairement verrouillé"
                     e.message?.contains("403") == true -> "Compte désactivé"
-                    e.message?.contains("402") == true -> "Abonnement expiré — veuillez renouveler"
+                    e.message?.contains("402") == true -> "Paiement requis pour activer votre compte"
                     else -> e.message ?: "Erreur de connexion"
                 }
                 _loginError.value = message
             } finally {
                 _isLoading.value = false
             }
+        }
+    }
+
+    /**
+     * SECT-MOBILE-PARITY-P0 : appelé au retour de l'écran de paiement —
+     * l'état PaymentRequired est collant (StateFlow), il faut le réinitialiser
+     * pour éviter que le LoginScreen ne redirige en boucle vers le paiement.
+     */
+    fun resetToUnauthenticated() {
+        if (_authState.value is AuthState.PaymentRequired) {
+            _authState.value = AuthState.Unauthenticated
         }
     }
 

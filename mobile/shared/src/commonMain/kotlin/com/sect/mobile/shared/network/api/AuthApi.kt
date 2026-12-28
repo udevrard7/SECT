@@ -2,8 +2,10 @@
 package com.sect.mobile.shared.network.api
 
 import com.sect.mobile.shared.data.dto.*
+import com.sect.mobile.shared.domain.model.PaymentRequiredException
 import io.ktor.client.*
 import io.ktor.client.call.*
+import io.ktor.client.plugins.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
@@ -13,11 +15,31 @@ class AuthApi(private val client: HttpClient) {
     /**
      * Login avec email ou matricule.
      * POST /api/auth/login
+     *
+     * SECT-MOBILE-PARITY-P0 (paiement Wave) : quand un abonnement bloque la
+     * connexion, le backend répond 402 PAYMENT_REQUIRED avec un body JSON
+     * contenant abonnementId + reason (usecase/auth.go, MapDomainError).
+     * On parse ce body et on lève [PaymentRequiredException] typée pour que
+     * l'UI redirige vers l'écran de paiement Wave au lieu d'un message d'erreur
+     * générique. Toute autre erreur HTTP est relancée telle quelle.
      */
     suspend fun login(credentials: CredentialsDto): AuthSessionDto {
-        return client.post("/api/auth/login") {
-            setBody(credentials)
-        }.body()
+        try {
+            return client.post("/api/auth/login") {
+                setBody(credentials)
+            }.body()
+        } catch (e: ClientRequestException) {
+            if (e.response.status.value == 402) {
+                val dto = PaymentRequiredErrorDto.parse(e.response.bodyAsText())
+                if (dto != null && dto.abonnementId.isNotEmpty()) {
+                    throw PaymentRequiredException(
+                        abonnementId = dto.abonnementId,
+                        reason = dto.reason.ifEmpty { "pending" },
+                    )
+                }
+            }
+            throw e
+        }
     }
 
     /**

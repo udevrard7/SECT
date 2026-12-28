@@ -45,6 +45,9 @@ fun SplashScreen(
             is AuthState.RedirectToWeb -> onNavigateToWebRedirect()
             is AuthState.Unauthenticated -> onNavigateToLogin()
             is AuthState.Error -> onNavigateToLogin()
+            // SECT-MOBILE-PARITY-P0 : défensif — le paiement bloquant ne survient
+            // qu'au login interactif ; au démarrage on retombe sur l'écran de login.
+            is AuthState.PaymentRequired -> onNavigateToLogin()
             AuthState.CheckingToken -> { /* Afficher splash */ }
         }
     }
@@ -141,7 +144,8 @@ fun WebRedirectScreen(
 @Composable
 fun LoginScreen(
     viewModel: AuthViewModel,
-    onLoginSuccess: () -> Unit
+    onLoginSuccess: () -> Unit,
+    onNavigateToPayment: (abonnementId: String, reason: String) -> Unit = { _, _ -> },
 ) {
     var identifier by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -157,10 +161,24 @@ fun LoginScreen(
     val context = LocalContext.current
     LaunchedEffect(Unit) { viewModel.checkAppUpdate(BuildConfig.VERSION_CODE) }
 
-    LaunchedEffect(authState) {
-        when (authState) {
+    // SECT-MOBILE-PARITY-P0 : garde anti-boucle — l'état PaymentRequired est
+    // collant (StateFlow) ; sans garde, le retour système depuis l'écran de
+    // paiement (popBackStack → LOGIN recomposé) re-déclencherait la navigation.
+    // (val local : les propriétés déléguées interdisent le smart cast.)
+    var handledPaymentRequired by remember { mutableStateOf<AuthState.PaymentRequired?>(null) }
+    val currentAuthState = authState
+
+    LaunchedEffect(currentAuthState) {
+        when (currentAuthState) {
             is AuthState.Authenticated -> onLoginSuccess()
             is AuthState.RedirectToWeb -> onLoginSuccess() // Navigue vers WebRedirect via SPLASH
+            // SECT-MOBILE-PARITY-P0 : 402 PAYMENT_REQUIRED → écran de paiement
+            is AuthState.PaymentRequired -> {
+                if (handledPaymentRequired != currentAuthState) {
+                    handledPaymentRequired = currentAuthState
+                    onNavigateToPayment(currentAuthState.abonnementId, currentAuthState.reason)
+                }
+            }
             else -> {}
         }
     }
