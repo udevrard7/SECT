@@ -175,3 +175,54 @@ synchrone client) ; purge bibliothèque + deletes R2 → Rust (« plus
 tard » du rapport — candidat SECT-RUST-WORKER-3 le jour où le volume
 le justifiera) ; promotion N+1 et SSE-poll enseignant (hors périmètre
 des vigilances listées).
+
+## 7. SECT-RUST-WORKER-RESILIENCE-1 — résilience de la délégation Go → Rust (décembre 2026)
+
+L'ADR ci-dessus livrait le canal et la première migration ; il restait à
+parer l'indisponibilité du worker lui-même (processus arrêté, VM suspendue,
+backlog qui ne recule plus) : jusqu'ici les jobs s'empilaient sans que Go
+sache que la file était morte. Quatre décisions, sans changement visible
+pour les utilisateurs ni suppression de chemin :
+
+1. **Contrat d'enveloppe VERSIONNÉ** : chaque payload porte `"version": 1`
+   (jobs.ContractVersion côté Go, `handlers::CONTRACT_VERSION` côté Rust).
+   Le worker applique `contract_gate` AVANT tout dispatch : version inconnue
+   ou illisible = échec PERMANENT explicite (un contrat incompris ne se retry
+   pas à l'infini), absence de `version` = version 1 (transition sans
+   rupture pour les jobs en file pendant un déploiement croisé). Les
+   producteurs Go sont typés + `encoding/json` (le `%q` Go n'est pas de
+   l'échappement JSON).
+2. **Statut final CONFIRMÉ en base** : un INSERT réussi ne prouve rien sur
+   une exécution asynchrone. `jobs.LookupJob` / `AwaitOutcome` (lecture du
+   statut terminal par identifiant, attente bornée par le contexte) et
+   `jobs.ConfirmOutcome` (UPDATE garde : un statut terminal reçu deux fois
+   est IGNORÉ — pas de second `finishedAt`, pas de double comptage). Les
+   consommateurs Go (`document.analyze`, `correction.grade`) finalisent
+   désormais par `ConfirmOutcome`.
+3. **Disjoncteur côté Go** (`jobs/breaker.go`, `github.com/sony/gobreaker`) :
+   fermé / ouvert / semi-ouvert, autour des enfilements Rust. Signal de
+   panne = SONDAGE DE LA FILE (job Rust `pending` dont `runAfter` est passé
+   de > 30 min, ou `processing` depuis > 30 min — un worker vivant, avec
+   poll ≤ 15 min, `job_timeout` 300 s et reaper 20 min, n'en laisse jamais ;
+   aucun heartbeat Rust, aucun schéma neuf). Ouverture : 5 échecs consécutifs
+   OU > 50 % d'échecs sur 60 s (à partir de 5 requêtes). Ouvert → Go prend
+   SEUL ses replis (plus de sonde ni d'INSERT pendant 2 min) ; semi-ouvert →
+   la prochaine délégation EST la sonde, un succès referme. Pas de boucle de
+   fond : la sonde est portée par les appels de délégation eux-mêmes pour ne
+   pas empêcher Neon de suspendre (ADR-0013 §11.4) ; résultat caché 15 s.
+   Tout est surchargeable par env (`RUST_BREAKER_*`, `RUST_WORKER_STALL`,
+   `RUST_PROBE_TTL`). Exposé dans /monitoring : `rust_breaker_open` (0/1) et
+   `rust_jobs_stalled` (catalogue des règles d'alerte, ADR-0012).
+4. **Repli seulement pour les capacités critiques** (classification en tête
+   de `internal/jobs/jobs.go`) : `document.extract` et `correction.grade`
+   gardent un repli OBLIGATOIRE (extraction Go synchrone ; canal
+   CorrectionQueue) ; `similarity.epreuve` — la FILE SUFFIT, pas de repli
+   complet : le tick n'enfile rien, les jobs en file attendent le retour du
+   worker. Le path Go complet reste le retour arrière MANUEL
+   (`USE_RUST_WORKER=false`), jamais un repli automatique pour la similarité.
+
+**Seuils en production (décision exploitant à valider)** : 30 min de staleness
+couvrent les planchers nocturnes de 15 min et le reaper de 20 min ; 5 échecs
+consécutifs n'ouvrent le disjoncteur qu'après ~25 min de ticks seuls (plus
+vite dès qu'il y a des uploads). Des seuils plus courts réagissent plus vite
+mais risquent d'ouvrir sur un worker simplement lent.

@@ -7,7 +7,8 @@
 // tables du domaine.
 //
 // Contrat d'usage :
-//   - zéro dépendance Go nouvelle (pgxpool + uuid seulement) ;
+//   - dépendances Go minimales (pgxpool + uuid ; + gobreaker pour le
+//     disjoncteur, seules dépendances runtime du paquet) ;
 //   - l'INSERT s'exécute sous claims system (RLS jobs_all_system,
 //     is_system()) via db.WithSystemTx ;
 //   - chaque type de job définit SON contrat de payload (documenté côté
@@ -16,6 +17,34 @@
 //     même epreuveId est déjà en attente/en cours/échoué depuis < 24 h
 //     (évite le spam de jobs pendant que le worker traite — le tick Go
 //     de 5 min ré-inspecte les épreuves qualifiées à chaque cycle).
+//
+// ─── Classification des capacités : qui a un repli, qui attend ───
+//
+// SECT-RUST-WORKER-RESILIENCE-1 (tâche 4). Quand le worker Rust ne vidange
+// plus la file (disjoncteur ouvert, sonde de file en échec — breaker.go),
+// chaque type de job suit SA politique — jamais un « repli général » :
+//
+//   - document.extract  — REPLI OBLIGATOIRE (capacité critique, visible par
+//     l'utilisateur) : l'extraction de texte repart en GO synchrone
+//     (usecase.DocumentUseCase.uploadDelegated → fallbackSyncAnalysis à
+//     l'upload ; EnsureContenuTexte bascule sur le path Go quand
+//     jobs.CanDelegate est faux). Le job non enfilé n'existe pas : rien à
+//     annuler, l'utilisateur n'attend pas un worker mort. Rust reprend le
+//     relais dès son retour.
+//   - correction.grade — REPLI OBLIGATOIRE (critique : une correction perdue
+//     est une copie jamais rendue). Consommé par le worker GO
+//     (CorrectionWorker.StartJobsConsumer — jamais claimé par Rust,
+//     invariant claims typés ADR-0014 §5) : l'échec d'enfilement (DB)
+//     retombe sur le canal CorrectionQueue d'origine (handlers certificat et
+//     correction_enhanced) — la délégation au worker Rust n'entre pas en jeu
+//     et le disjoncteur ne s'applique PAS ici.
+//   - similarity.epreuve — LA FILE SUFFIT (calcul post-exam, asynchrone par
+//     nature, personne n'attend) : PAS de repli complet. Le tick Go
+//     n'enfile rien tant que le worker est indisponible ; les jobs déjà en
+//     file attendent le retour du worker (reaper + backoff les remettent en
+//     pending) et le prochain cycle réenfile ce qui manque. Le path Go
+//     complet de similarity_worker.go reste conservé pour le retour
+//     arrière manuel (USE_RUST_WORKER=false), pas comme repli automatique.
 //
 // FEATURE FLAG : l'appelant ne délègue au worker Rust QUE si
 // USE_RUST_WORKER=true (config.Config.UseRustWorker). À false (défaut),
