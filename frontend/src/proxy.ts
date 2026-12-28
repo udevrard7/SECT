@@ -17,7 +17,7 @@ import type { NextRequest } from 'next/server'
 
 // SECT-TEACHER-REG-LINK-1 : '/inscription-enseignant' ajouté (page publique
 // d'inscription enseignante via lien direct — même statut que '/inscription').
-const PUBLIC_PATHS = ['/', '/login', '/reset-password', '/invitation', '/inscription', '/inscription-enseignant', '/verify', '/offline', '/maintenance', '/aide', '/downloads', '/souscrire-b2c', '/souscrire-b2b', '/b2b/verify', '/paiement', '/abonnement-expire']
+const PUBLIC_PATHS = ['/', '/login', '/reset-password', '/invitation', '/inscription', '/inscription-enseignant', '/verify', '/offline', '/maintenance', '/aide', '/downloads', '/souscrire-b2c', '/souscrire-b2b', '/b2b/verify', '/paiement', '/abonnement-expire', '/download', '/privacy', '/cgu']
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl

@@ -1858,22 +1858,39 @@ function CTASection({ onDemo, onLogin, onSignUp }: { onDemo: () => void; onLogin
    12. FOOTER
    ════════════════════════════════════════════════════════════════════ */
 function Footer() {
+  // SECT-MOBILE-RESTORE-2 : liens RÉELS (avant : href="#" partout).
   const cols = [
     {
       title: 'Produit',
-      links: ['Fonctionnalités', 'Tarifs', 'Démo', 'Sécurité'],
+      links: [
+        { label: 'Fonctionnalités', href: '/#fonctionnalites' },
+        { label: 'Démo', href: '/#demo' },
+        { label: "Télécharger l'app", href: '/download' },
+        { label: 'Aide / installation', href: '/aide/installation' },
+      ],
     },
     {
       title: 'Ressources',
-      links: ['Guides pédagogiques', 'Documentation', 'Blog', 'Statut'],
+      links: [
+        { label: 'Guides pédagogiques', href: '#' },
+        { label: 'Documentation', href: '#' },
+        { label: 'Statut', href: '#' },
+      ],
     },
     {
       title: 'Entreprise',
-      links: ['À propos', 'Partenaires', 'Carrières', 'Contact'],
+      links: [
+        { label: 'À propos', href: '#' },
+        { label: 'Partenaires', href: '#' },
+        { label: 'Contact', href: '#' },
+      ],
     },
     {
       title: 'Légal',
-      links: ['Confidentialité', 'Conditions', 'RGPD', 'Mentions légales'],
+      links: [
+        { label: 'Politique de confidentialité', href: '/privacy' },
+        { label: "Conditions d'utilisation", href: '/cgu' },
+      ],
     },
   ]
 
@@ -1919,9 +1936,9 @@ function Footer() {
               <h4 className="text-sm font-semibold text-white mb-4">{col.title}</h4>
               <ul className="space-y-2.5">
                 {col.links.map((l) => (
-                  <li key={l}>
-                    <a href="#" className="text-sm text-zinc-500 hover:text-violet-300 transition-colors">
-                      {l}
+                  <li key={l.label}>
+                    <a href={l.href} className="text-sm text-zinc-500 hover:text-violet-300 transition-colors">
+                      {l.label}
                     </a>
                   </li>
                 ))}
@@ -1935,6 +1952,14 @@ function Footer() {
             © {new Date().getFullYear()} SECT. Tous droits réservés.
           </p>
           <div className="flex items-center gap-4">
+            {/* SECT-MOBILE-RESTORE-2 : distribution directe de l'app mobile */}
+            <a
+              href="/download"
+              className="text-xs font-medium text-violet-300 hover:text-violet-200 transition-colors"
+            >
+              📱 Télécharger l&apos;application
+            </a>
+            <span className="text-zinc-700">·</span>
             {['Twitter', 'LinkedIn', 'GitHub'].map((s) => (
               <a
                 key={s}

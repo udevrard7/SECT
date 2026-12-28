@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
+  Smartphone,
   Mail,
   User,
   Lock,
@@ -815,14 +816,23 @@ export function LoginForm() {
             </motion.div>
           </motion.form>
 
-          {/* ── Retour landing ── */}
-          <div className="mt-5 pt-4 border-t border-[#1E1B4B]/8 text-center">
+          {/* ── Retour landing + app mobile (SECT-MOBILE-RESTORE-2 :
+              distribution directe — l'app s'installe depuis /download) ── */}
+          <div className="mt-5 pt-4 border-t border-[#1E1B4B]/8 text-center space-y-2">
             <a
               href="/"
               className="inline-flex items-center gap-1.5 text-xs text-[#1E1B4B]/60 hover:text-[#1E1B4B] transition-colors"
             >
               <ArrowLeft className="h-3 w-3" />
               Retour à l'accueil
+            </a>
+            <br />
+            <a
+              href="/download"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#7C3AED] hover:text-[#6D28D9] transition-colors"
+            >
+              <Smartphone className="h-3 w-3" />
+              Télécharger l&apos;application Android
             </a>
           </div>
         </motion.div>
