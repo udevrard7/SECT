@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,40 +41,93 @@ fun ExamPrepHomeScreen(
 ) {
     val state by viewModel.state.collectAsState()
 
+    // SECT-MOBILE-PARITY-P1 (exam-prep consolidé) : sélecteur de document
+    // pour l'action rapide Audio (avant : premier document en aveugle).
+    var showAudioPicker by remember { mutableStateOf(false) }
+    if (showAudioPicker) {
+        AlertDialog(
+            onDismissRequest = { showAudioPicker = false },
+            title = { Text("Podcast de quel cours ?") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(state.documents, key = { it.id }) { doc ->
+                        TextButton(
+                            onClick = {
+                                showAudioPicker = false
+                                onNavigateToAudio(doc.id)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+                                Text(doc.nomFichier, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                                doc.uniteEnseignement?.let {
+                                    Text("${it.code} · ${it.nom}", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showAudioPicker = false }) { Text("Annuler") } },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Prépa Examens", fontWeight = FontWeight.Bold) },
+                actions = {
+                    // SECT-MOBILE-PARITY-P1 : rafraîchissement manuel du hub consolidé.
+                    IconButton(onClick = viewModel::refresh) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Rafraîchir")
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
         }
     ) { padding ->
-        when {
-            state.isLoading -> {
-                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+        // SECT-MOBILE-PARITY-P1 : pull-to-refresh du hub (dashboard + SRS + docs).
+        PullToRefreshBox(
+            isRefreshing = state.isLoading,
+            onRefresh = viewModel::refresh,
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
+            when {
+                state.isLoading && state.dashboard == null -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
                 }
-            }
-            state.error != null -> {
-                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                    Text(state.error!!, color = MaterialTheme.colorScheme.error)
+                state.error != null -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(state.error!!, color = MaterialTheme.colorScheme.error)
+                    }
                 }
+                else -> ExamPrepHomeContent(
+                    state = state,
+                    padding = PaddingValues(16.dp),
+                    onNavigateToDocuments = onNavigateToDocuments,
+                    onNavigateToReview = onNavigateToReview,
+                    onNavigateToPlanning = onNavigateToPlanning,
+                    onNavigateToPractice = onNavigateToPractice,
+                    onNavigateToProgress = onNavigateToProgress,
+                    onNavigateToQA = onNavigateToQA,
+                    onNavigateToFlashcards = onNavigateToFlashcards,
+                    onNavigateToAudioPicker = {
+                        // SECT-MOBILE-PARITY-P1 : aucun cours → documents ;
+                        // un seul → direct ; plusieurs → sélecteur.
+                        when (state.documents.size) {
+                            0 -> onNavigateToDocuments()
+                            1 -> onNavigateToAudio(state.documents.first().id)
+                            else -> showAudioPicker = true
+                        }
+                    },
+                    onNavigateToHelp = onNavigateToHelp
+                )
             }
-            else -> ExamPrepHomeContent(
-                state = state,
-                padding = padding,
-                onNavigateToDocuments = onNavigateToDocuments,
-                onNavigateToReview = onNavigateToReview,
-                onNavigateToPlanning = onNavigateToPlanning,
-                onNavigateToPractice = onNavigateToPractice,
-                onNavigateToProgress = onNavigateToProgress,
-                onNavigateToQA = onNavigateToQA,
-                onNavigateToFlashcards = onNavigateToFlashcards,
-                onNavigateToAudio = onNavigateToAudio,
-                onNavigateToHelp = onNavigateToHelp
-            )
         }
     }
 }
@@ -89,7 +143,7 @@ private fun ExamPrepHomeContent(
     onNavigateToProgress: () -> Unit,
     onNavigateToQA: () -> Unit,
     onNavigateToFlashcards: () -> Unit,
-    onNavigateToAudio: (String) -> Unit,
+    onNavigateToAudioPicker: () -> Unit,
     onNavigateToHelp: () -> Unit
 ) {
     LazyColumn(
@@ -257,7 +311,7 @@ private fun ExamPrepHomeContent(
         }
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuickActionButton("🎧 Audio", Icons.Default.Headphones, { state.documents.firstOrNull()?.let { onNavigateToAudio(it.id) } }, Modifier.weight(1f))
+                QuickActionButton("🎧 Audio", Icons.Default.Headphones, onNavigateToAudioPicker, Modifier.weight(1f))
                 QuickActionButton("👨‍🏫 Aide", Icons.Default.Help, onNavigateToHelp, Modifier.weight(1f))
             }
         }
