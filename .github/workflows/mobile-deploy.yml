@@ -342,7 +342,13 @@ jobs:
             apk:"$APK"
 
       - name: ✅ Déploiement Android terminé
-        run: echo "✅ APK déployé sur Google Play Store (track: ${{ github.event.inputs.track || 'internal' }})"
+        # SECT-MOBILE-PROD-7 : scalaire de BLOC — un `run:` nu contenant
+        # « : ${{ … }} » est du YAML invalide (« mapping values are not
+        # allowed here ») : GitHub refusait de lancer TOUT le workflow.
+        run: |
+          TRACK="${{ github.event.inputs.track }}"
+          [ -z "$TRACK" ] && TRACK="internal"
+          echo "✅ APK déployé sur Google Play Store (track: $TRACK)"
 
   # ──────────────────────────────────────────────────────────────────────
   # Déployer iOS sur TestFlight / App Store
