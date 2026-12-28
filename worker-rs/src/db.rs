@@ -33,6 +33,21 @@ pub struct ClaimedJob {
     pub max_attempts: i32,
 }
 
+/// Backoff linéaire d'un retry : 30 s × tentative (tentative 0 ou 1 → 30 s),
+/// plafonné à 600 s (10 min). Fonction pure — testée sans base (SECT-RUST-
+/// WORKER-RESILIENCE-1, tâche 5). Tentative 0 (job jamais claimé) est traité
+/// comme la tentative 1 : un délai nul serait un spin.
+pub fn backoff_secs(attempts: i32) -> i64 {
+    (attempts.max(1) as i64 * 30).min(600)
+}
+
+/// Décision d'abandon : erreur PERMANENTE, ou tentatives épuisées
+/// (attempts ≥ maxAttempts — attempts est incrémenté AU claim). Sinon le
+/// job retourne en 'pending' avec backoff. Fonction pure — testée sans base.
+pub fn should_give_up(job: &ClaimedJob, permanent: bool) -> bool {
+    permanent || job.attempts >= job.max_attempts
+}
+
 /// Connexion + reconnexion paresseuse.
 pub struct Db {
     url: String,
@@ -213,10 +228,10 @@ impl Db {
     }
 
     /// FINALIZE KO : 'failed' définitif (erreur permanente ou tentatives
-    /// épuisées) OU retour 'pending' avec backoff 30 s × tentative.
+    /// épuisées) OU retour 'pending' avec backoff_secs(attempts).
     pub async fn fail_job(&mut self, job: &ClaimedJob, err: &str, permanent: bool) -> Result<(), String> {
-        let give_up = permanent || job.attempts >= job.max_attempts;
-        let backoff_secs = (job.attempts.max(1) as i64 * 30).min(600);
+        let give_up = should_give_up(job, permanent);
+        let backoff_secs = backoff_secs(job.attempts);
         let status_sql = if give_up {
             "'failed', \"finishedAt\" = CURRENT_TIMESTAMP"
         } else {
@@ -332,5 +347,94 @@ impl Db {
             row.get::<_, i64>(2),
             row.get::<_, i64>(3)
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(attempts: i32, max_attempts: i32) -> ClaimedJob {
+        ClaimedJob {
+            id: "job-test".into(),
+            job_type: "rust.echo".into(),
+            payload: serde_json::json!({}),
+            attempts,
+            max_attempts,
+        }
+    }
+
+    // SECT-RUST-WORKER-RESILIENCE-1 (tâche 5) — calcul du backoff : linéaire
+    // 30 s × tentative, jamais en dessous de 30 s, plafond 600 s.
+    #[test]
+    fn backoff_lineaire_30s_par_tentative() {
+        assert_eq!(backoff_secs(1), 30);
+        assert_eq!(backoff_secs(2), 60);
+        assert_eq!(backoff_secs(5), 150);
+        assert_eq!(backoff_secs(20), 600);
+    }
+
+    #[test]
+    fn backoff_jamais_zero_ni_negatif() {
+        assert_eq!(
+            backoff_secs(0),
+            30,
+            "tentative 0 = tentative 1 (pas de spin)"
+        );
+        assert_eq!(backoff_secs(-3), 30, "valeur aberrante → plancher 30 s");
+    }
+
+    #[test]
+    fn backoff_plafonne_a_10_minutes() {
+        assert_eq!(backoff_secs(21), 600);
+        assert_eq!(backoff_secs(1000), 600);
+    }
+
+    #[test]
+    fn abandon_sur_erreur_permanente_meme_a_la_premiere_tentative() {
+        assert!(should_give_up(&job(1, 3), true));
+    }
+
+    #[test]
+    fn abandon_quand_les_tentatives_sont_epuisees() {
+        assert!(!should_give_up(&job(1, 3), false), "1/3 → retry");
+        assert!(!should_give_up(&job(2, 3), false), "2/3 → retry");
+        assert!(should_give_up(&job(3, 3), false), "3/3 → failed");
+        assert!(
+            should_give_up(&job(4, 3), false),
+            "au-delà → failed (défense)"
+        );
+    }
+
+    #[test]
+    fn abandon_si_max_attempts_incoherent() {
+        // maxAttempts 0 ou négatif (ligne corrompue) : jamais de boucle infinie.
+        assert!(should_give_up(&job(1, 0), false));
+        assert!(should_give_up(&job(1, -1), false));
+    }
+
+    #[test]
+    fn normalize_dsn_retire_channel_binding_et_garde_le_reste() {
+        // DSN Neon de sect.env : pgx (Go) comprend channel_binding,
+        // tokio-postgres (rustls) non — retiré, sslmode conservé (TLS obligatoire).
+        let raw = "postgresql://u:p@host.neon.tech/db?sslmode=require&channel_binding=require&application_name=sect";
+        let n = normalize_dsn(raw);
+        assert!(!n.contains("channel_binding"), "{n}");
+        assert!(n.contains("sslmode=require"), "{n}");
+        assert!(n.contains("application_name=sect"), "{n}");
+    }
+
+    #[test]
+    fn normalize_dsn_sans_parametre_inconnu_est_inchange() {
+        let raw = "postgresql://u:p@host/db?sslmode=require";
+        assert_eq!(normalize_dsn(raw), raw);
+        let sans_query = "postgresql://u:p@host/db";
+        assert_eq!(normalize_dsn(sans_query), sans_query);
+    }
+
+    #[test]
+    fn normalize_dsn_channel_binding_seul_retire_la_clause_query() {
+        let n = normalize_dsn("postgresql://u:p@host/db?channel_binding=require");
+        assert_eq!(n, "postgresql://u:p@host/db");
     }
 }

@@ -73,3 +73,79 @@ pub async fn run(tx: &mut Transaction<'_>, job_type: &str, payload: &Value) -> J
         other => JobOutcome::Permanent(format!("type de job inconnu : {other:?}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &str) -> Value {
+        serde_json::from_str(s).expect("JSON de test valide")
+    }
+
+    // SECT-RUST-WORKER-RESILIENCE-1 (tâche 5) — le gate accepte la version 1.
+    #[test]
+    fn gate_accepte_la_version_courante() {
+        assert_eq!(
+            contract_gate(&v(r#"{"version":1,"epreuveId":"e"}"#)).unwrap(),
+            1
+        );
+        // Un payload sans champs métier mais versionné reste lisible par le gate.
+        assert_eq!(
+            contract_gate(&v(r#"{"version":1}"#)).unwrap(),
+            CONTRACT_VERSION as u32
+        );
+    }
+
+    // Transition sans rupture : un payload pré-versionné = version 1.
+    #[test]
+    fn gate_lit_absence_et_null_comme_version_1() {
+        assert_eq!(contract_gate(&v(r#"{"epreuveId":"e"}"#)).unwrap(), 1);
+        assert_eq!(
+            contract_gate(&v(r#"{"version":null,"epreuveId":"e"}"#)).unwrap(),
+            1
+        );
+        assert_eq!(contract_gate(&v("{}")).unwrap(), 1);
+    }
+
+    // Version inconnue → Permanent explicite (jamais de retry à l'infini).
+    #[test]
+    fn gate_refuse_les_versions_inconnues() {
+        for payload in [
+            r#"{"version":2,"documentId":"d"}"#,
+            r#"{"version":0}"#,
+            r#"{"version":99,"epreuveId":"e"}"#,
+        ] {
+            let err = contract_gate(&v(payload)).expect_err("version inconnue refusée");
+            assert!(err.contains("non supportée"), "{payload} → {err}");
+            assert!(
+                err.contains(&format!("version courante : {CONTRACT_VERSION}")),
+                "{err}"
+            );
+        }
+    }
+
+    // Champ illisible (chaîne, flottant, booléen, objet) → refus, pas de
+    // devinettes : le contrat exige un ENTIER.
+    #[test]
+    fn gate_refuse_un_champ_version_illisible() {
+        for payload in [
+            r#"{"version":"1"}"#,
+            r#"{"version":1.0}"#,
+            r#"{"version":-1}"#,
+            r#"{"version":true}"#,
+            r#"{"version":{"n":1}}"#,
+            r#"{"version":[1]}"#,
+        ] {
+            let err = contract_gate(&v(payload)).expect_err("champ illisible refusé");
+            assert!(err.contains("entier attendu"), "{payload} → {err}");
+        }
+    }
+
+    // Le message d'erreur de run porte le type de job : diagnostic dans
+    // lastError dès la première tentative, côté exploitation.
+    #[test]
+    fn message_de_refus_est_explicite() {
+        let err = contract_gate(&v(r#"{"version":7}"#)).unwrap_err();
+        assert!(err.starts_with("version de contrat 7"), "{err}");
+    }
+}

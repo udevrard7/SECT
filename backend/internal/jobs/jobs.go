@@ -140,6 +140,38 @@ func payloadJSON(v any) (string, error) {
 	return string(b), nil
 }
 
+// similarityEpreuvePayloadJSON — contrat 'similarity.epreuve' sérialisé.
+func similarityEpreuvePayloadJSON(epreuveID, etablissementID string, seuil float64) (string, error) {
+	return payloadJSON(similarityEpreuvePayload{
+		Version:         ContractVersion,
+		EpreuveID:       epreuveID,
+		EtablissementID: etablissementID,
+		SeuilSimilarite: seuil,
+	})
+}
+
+// documentExtractPayloadJSON — contrat 'document.extract' sérialisé.
+func documentExtractPayloadJSON(documentID, url, filename string, force bool) (string, error) {
+	return payloadJSON(documentExtractPayload{
+		Version:    ContractVersion,
+		DocumentID: documentID,
+		URL:        url,
+		Filename:   filename,
+		Force:      force,
+	})
+}
+
+// correctionGradePayloadJSON — contrat 'correction.grade' sérialisé.
+func correctionGradePayloadJSON(reponseID, sessionID, questionID, enseignantID string) (string, error) {
+	return payloadJSON(correctionGradePayload{
+		Version:      ContractVersion,
+		ReponseID:    reponseID,
+		SessionID:    sessionID,
+		QuestionID:   questionID,
+		EnseignantID: enseignantID,
+	})
+}
+
 // EnqueueSimilarityEpreuve délègue l'analyse de similarité d'une épreuve
 // au worker Rust (type 'similarity.epreuve', handler
 // worker-rs/src/handlers/similarity.rs — port à l'identique de
@@ -155,12 +187,7 @@ func payloadJSON(v any) (string, error) {
 func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID, etablissementID string, seuil float64) (bool, error) {
 	// Disjoncteur de délégation (breaker.go) : sonde de file AVANT l'INSERT ;
 	// ErrCircuitOpen / ErrWorkerStalled = worker indisponible (IsUnavailable).
-	payload, err := payloadJSON(similarityEpreuvePayload{
-		Version:         ContractVersion,
-		EpreuveID:       epreuveID,
-		EtablissementID: etablissementID,
-		SeuilSimilarite: seuil,
-	})
+	payload, err := similarityEpreuvePayloadJSON(epreuveID, etablissementID, seuil)
 	if err != nil {
 		return false, err
 	}
@@ -212,13 +239,7 @@ func EnqueueSimilarityEpreuve(ctx context.Context, pool *pgxpool.Pool, epreuveID
 // un job 'failed' (ex URL présignée expirée) ne doit JAMAIS bloquer le
 // retry utilisateur pendant 24 h.
 func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID, url, filename string, force bool) (bool, error) {
-	payload, err := payloadJSON(documentExtractPayload{
-		Version:    ContractVersion,
-		DocumentID: documentID,
-		URL:        url,
-		Filename:   filename,
-		Force:      force,
-	})
+	payload, err := documentExtractPayloadJSON(documentID, url, filename, force)
 	if err != nil {
 		return false, err
 	}
@@ -264,13 +285,7 @@ func EnqueueDocumentExtract(ctx context.Context, pool *pgxpool.Pool, documentID,
 // noteIA IS NULL (re-quérir ne re-corrige pas les déjà-corrigées) — même
 // sémantique que l'ancien push canal.
 func EnqueueCorrection(ctx context.Context, pool *pgxpool.Pool, reponseID, sessionID, questionID, enseignantID string) error {
-	payload, err := payloadJSON(correctionGradePayload{
-		Version:      ContractVersion,
-		ReponseID:    reponseID,
-		SessionID:    sessionID,
-		QuestionID:   questionID,
-		EnseignantID: enseignantID,
-	})
+	payload, err := correctionGradePayloadJSON(reponseID, sessionID, questionID, enseignantID)
 	if err != nil {
 		return err
 	}
